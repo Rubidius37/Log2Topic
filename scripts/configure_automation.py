@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from atomic_io import atomic_write_json, load_json_state
-from workspace_paths import ensure_workspace_initialized, resolve_workspace_dir
+from workspace_paths import ensure_workspace_initialized, resolve_workspace_dir, resolve_workspace_state_dir
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -377,7 +377,7 @@ def main(argv=None):
         ensure_workspace_initialized(
             target_ws,
             template_name=args.rule_template or None,
-            backup_root=os.path.join(SCRIPT_DIR, "source_id_backups"),
+            backup_root=os.path.join(resolve_workspace_state_dir(SCRIPT_DIR, target_ws), "source_id_backups"),
         )
     print("Log2Topic automation settings were updated.")
     return 0

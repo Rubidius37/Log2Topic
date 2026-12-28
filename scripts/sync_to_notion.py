@@ -57,6 +57,7 @@ from notion_state import (
     SyncStageResult,
     add_cached_url_fallback,
     backfill_sync_state_page_ids,
+    bind_notion_sync_state,
     finish_after_state_save_failure,
     get_state_page_id_candidates,
     hash_sync_payload,
@@ -112,36 +113,43 @@ class CloudinaryUploadError(RuntimeError):
 
 
 _cloudinary_cache = None
+_cloudinary_cache_path = None
 _image_sha1_cache = {}
 
-def load_cloudinary_cache(vault_dir):
-    global _cloudinary_cache
-    if _cloudinary_cache is not None:
-        return _cloudinary_cache
-
-    cache_filepath = os.path.join(
+def cloudinary_cache_filepath(vault_dir):
+    return os.path.join(
         resolve_workspace_state_dir(os.path.dirname(os.path.abspath(__file__)), vault_dir),
         "cloudinary_cache.json",
     )
+
+
+def load_cloudinary_cache(vault_dir):
+    global _cloudinary_cache, _cloudinary_cache_path
+    cache_filepath = cloudinary_cache_filepath(vault_dir)
+    cache_identity = os.path.normcase(os.path.realpath(cache_filepath))
+    if _cloudinary_cache is not None and _cloudinary_cache_path == cache_identity:
+        return _cloudinary_cache
+
     _cloudinary_cache = load_json_state(
         cache_filepath,
         missing_default={},
         expected_type=dict,
         label="Cloudinary cache",
     )
+    _cloudinary_cache_path = cache_identity
     return _cloudinary_cache
 
 def save_cloudinary_cache(vault_dir, cache_data):
-    cache_filepath = os.path.join(
-        resolve_workspace_state_dir(os.path.dirname(os.path.abspath(__file__)), vault_dir),
-        "cloudinary_cache.json",
-    )
+    global _cloudinary_cache, _cloudinary_cache_path
+    cache_filepath = cloudinary_cache_filepath(vault_dir)
     try:
         atomic_write_json(cache_filepath, cache_data)
     except Exception as e:
         raise CloudinaryUploadError(
             f"Could not save Cloudinary cache {cache_filepath}: {e}"
         ) from e
+    _cloudinary_cache = cache_data
+    _cloudinary_cache_path = os.path.normcase(os.path.realpath(cache_filepath))
 
 def upload_to_cloudinary(filepath, cloud_name, upload_preset):
     """Uploads a local image to Cloudinary using unsigned upload preset (urllib only)."""
@@ -952,6 +960,7 @@ def create_or_update_notion_page(
     unresolved_links=None,
 ):
     """Upserts a local markdown file into the Notion database."""
+    bind_notion_sync_state(sync_state, database_id)
     print(f"Syncing: {relative_path}...")
 
     if not os.path.exists(filepath):
@@ -1133,6 +1142,7 @@ def sync_category_timelines(
     managed_link_targets=None,
 ):
     """Upserts generated local timeline index files for each leaf category."""
+    bind_notion_sync_state(sync_state, database_id)
     print("\nSyncing local Category Timeline files...")
     result = SyncStageResult(stage="Review", expected=len(timeline_files))
 
@@ -1177,24 +1187,24 @@ def sync_category_timelines(
                     SyncFailure("Review", rel_path, "No Notion page URL was returned.")
                 )
                 add_cached_url_fallback(
-                    sync_state, sync_key, rel_path, url_map
+                    sync_state, sync_key, rel_path, url_map, database_id=database_id
                 )
         except Exception as e:
             print(f"Error: Failed to sync timeline for {category_path}: {e}")
             result.failures.append(SyncFailure("Review", rel_path, str(e)))
-            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map)
+            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map, database_id=database_id)
 
     return result
 
-def _main_unlocked():
+def _main_unlocked(vault_dir=None):
     try:
         sys.stdout.reconfigure(encoding='utf-8')
     except AttributeError:
         pass
 
     args = parse_args()
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    load_env(os.path.join(script_dir, ".env"))
+    application_script_dir = os.path.dirname(os.path.abspath(__file__))
+    load_env(os.path.join(application_script_dir, ".env"))
 
     token = get_required_env("NOTION_TOKEN")
 
@@ -1204,10 +1214,12 @@ def _main_unlocked():
         print("Error: Notion Database ID is not set. Please configure NOTION_DATABASE_ID in .env.")
         sys.exit(1)
 
-    vault_dir = resolve_workspace_dir(script_dir)
-    metadata_filepath = os.path.join(script_dir, args.metadata_file)
+    if vault_dir is None:
+        vault_dir = resolve_workspace_dir(application_script_dir)
+    state_dir = resolve_workspace_state_dir(application_script_dir, vault_dir)
+    metadata_filepath = os.path.join(state_dir, args.metadata_file)
     try:
-        sync_state = load_notion_sync_state(script_dir, args.sync_state_file)
+        sync_state = load_notion_sync_state(state_dir, args.sync_state_file)
     except StateFileError as exc:
         print(f"Error: {exc}")
         print(
@@ -1215,6 +1227,8 @@ def _main_unlocked():
             "or move it aside only when intentionally rebuilding sync state."
         )
         return 1
+    if bind_notion_sync_state(sync_state, database_id):
+        print("Notion destination changed or was unbound. Revalidating page cache for this database.")
     backfilled_page_ids = backfill_sync_state_page_ids(sync_state)
     if backfilled_page_ids:
         print(
@@ -1367,23 +1381,23 @@ def _main_unlocked():
                     SyncFailure("Daily", rel_path, "No Notion page URL was returned.")
                 )
                 add_cached_url_fallback(
-                    sync_state, sync_key, rel_path, url_map
+                    sync_state, sync_key, rel_path, url_map, database_id=database_id
                 )
         except Exception as e:
             print(f"Error: Failed to sync original log {rel_path}: {e}")
             daily_result.failures.append(SyncFailure("Daily", rel_path, str(e)))
-            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map)
+            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map, database_id=database_id)
 
     stage_results.append(daily_result)
     if not save_sync_state_checkpoint(
-        script_dir,
+        state_dir,
         sync_state,
         args.sync_state_file,
         stage_results,
         "Daily sync",
     ):
         return finish_after_state_save_failure(
-            script_dir,
+            state_dir,
             stage_results,
             "skipped because local sync state could not be saved",
         )
@@ -1400,7 +1414,7 @@ def _main_unlocked():
         )
         cloudinary_cleanup_ok = args.classification_failed or run_cloudinary_cleanup_after_sync(
             args,
-            script_dir,
+            state_dir,
             vault_dir,
             daily_only_mode=True,
             allow_delete=sync_complete,
@@ -1409,7 +1423,7 @@ def _main_unlocked():
             record_cloudinary_cleanup_failure(stage_results)
         success = is_sync_run_complete(stage_results)
         write_notion_sync_report(
-            os.path.join(script_dir, "reports", "notion_sync_report.md"),
+            os.path.join(state_dir, "reports", "notion_sync_report.md"),
             stage_results,
             cleanup_status,
             success,
@@ -1456,23 +1470,23 @@ def _main_unlocked():
                     SyncFailure("Subject", rel_path, "No Notion page URL was returned.")
                 )
                 add_cached_url_fallback(
-                    sync_state, sync_key, rel_path, url_map
+                    sync_state, sync_key, rel_path, url_map, database_id=database_id
                 )
         except Exception as e:
             print(f"Error: Failed to sync subject note {rel_path}: {e}")
             subject_result.failures.append(SyncFailure("Subject", rel_path, str(e)))
-            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map)
+            add_cached_url_fallback(sync_state, sync_key, rel_path, url_map, database_id=database_id)
 
     stage_results.append(subject_result)
     if not save_sync_state_checkpoint(
-        script_dir,
+        state_dir,
         sync_state,
         args.sync_state_file,
         stage_results,
         "Subject sync",
     ):
         return finish_after_state_save_failure(
-            script_dir,
+            state_dir,
             stage_results,
             "skipped because local sync state could not be saved",
         )
@@ -1493,14 +1507,14 @@ def _main_unlocked():
     )
     stage_results.append(review_result)
     if not save_sync_state_checkpoint(
-        script_dir,
+        state_dir,
         sync_state,
         args.sync_state_file,
         stage_results,
         "Review sync",
     ):
         return finish_after_state_save_failure(
-            script_dir,
+            state_dir,
             stage_results,
             "skipped because local sync state could not be saved",
         )
@@ -1541,7 +1555,7 @@ def _main_unlocked():
                 allow_large_cleanup=args.allow_large_cleanup,
             )
             cleanup_plan_report = os.path.join(
-                script_dir,
+                state_dir,
                 "reports",
                 "notion_orphan_cleanup_plan.md",
             )
@@ -1625,21 +1639,21 @@ def _main_unlocked():
         stage_results.append(cleanup_result)
 
     if not save_sync_state_checkpoint(
-        script_dir,
+        state_dir,
         sync_state,
         args.sync_state_file,
         stage_results,
         "orphan cleanup",
     ):
         return finish_after_state_save_failure(
-            script_dir,
+            state_dir,
             stage_results,
             cleanup_status,
         )
     sync_complete = is_sync_run_complete(stage_results)
     cloudinary_cleanup_ok = run_cloudinary_cleanup_after_sync(
         args,
-        script_dir,
+        state_dir,
         vault_dir,
         daily_only_mode=False,
         allow_delete=sync_complete,
@@ -1648,7 +1662,7 @@ def _main_unlocked():
         record_cloudinary_cleanup_failure(stage_results)
     success = is_sync_run_complete(stage_results)
     write_notion_sync_report(
-        os.path.join(script_dir, "reports", "notion_sync_report.md"),
+        os.path.join(state_dir, "reports", "notion_sync_report.md"),
         stage_results,
         cleanup_status,
         success,
@@ -1672,7 +1686,7 @@ def main():
             "notion-sync",
             command=command_text(__file__),
         ):
-            return _main_unlocked()
+            return _main_unlocked(vault_dir=vault_dir)
     except ProcessLockUnavailable as exc:
         print_lock_error(exc)
         return LOCK_BUSY_EXIT_CODE

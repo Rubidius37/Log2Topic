@@ -114,10 +114,15 @@ def resolve_workspace_dir(script_dir):
 
 
 def resolve_workspace_state_dir(script_dir, workspace_dir):
-    """Keep runtime state beside scripts for bundled workspaces and legacy vaults."""
-    script_dir = os.path.abspath(script_dir)
-    workspace_dir = os.path.abspath(workspace_dir)
-    bundled_workspace = resolve_workspace_dir(script_dir)
+    """Keep each vault's state isolated, independently of the current selection."""
+    script_dir = os.path.realpath(script_dir)
+    workspace_dir = os.path.realpath(workspace_dir)
+    application_root = get_application_root(script_dir)
+    bundled_workspace = os.path.join(application_root, WORKSPACE_DIRECTORY_NAME)
     if os.path.normcase(workspace_dir) == os.path.normcase(bundled_workspace):
+        return script_dir
+    if os.path.normcase(workspace_dir) == os.path.normcase(application_root):
+        if os.path.isfile(os.path.join(bundled_workspace, RULES_FILENAME)):
+            return os.path.join(script_dir, "root-workspace")
         return script_dir
     return os.path.join(workspace_dir, "scripts")

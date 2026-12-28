@@ -29,6 +29,7 @@ from hierarchical_classifier import (
     is_prefix,
     is_table_divider,
     iter_active_category_lines,
+    iter_active_source_id_matches,
     make_source_anchor,
     normalize_name,
     normalize_rel_path,
@@ -46,16 +47,17 @@ from process_lock import (
     command_text,
     delegated_lock_environment,
 )
-from workspace_paths import resolve_workspace_dir
+from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir, WORKSPACE_ENV_VAR
 from document_utils import validate_category_name
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 VAULT_DIR = resolve_workspace_dir(SCRIPT_DIR)
+STATE_DIR = resolve_workspace_state_dir(SCRIPT_DIR, VAULT_DIR)
 STATIC_DIR = os.path.join(SCRIPT_DIR, "classification_review_ui")
-METADATA_PATH = os.path.join(SCRIPT_DIR, "organizer_metadata.json")
+METADATA_PATH = os.path.join(STATE_DIR, "organizer_metadata.json")
 RULES_PATH = os.path.join(VAULT_DIR, "Classification_Rules.md")
-BACKUP_DIR = os.path.join(SCRIPT_DIR, "source_id_backups", "classification_review")
+BACKUP_DIR = os.path.join(STATE_DIR, "source_id_backups", "classification_review")
 MAX_REQUEST_BYTES = 64 * 1024
 SOURCE_ID_VALUE_RE = re.compile(r"^[a-fA-F0-9]{8,64}$")
 DASHBOARD_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
@@ -268,7 +270,7 @@ def locate_source_unit(vault_dir, tree, source_id, entry):
 
     marker_matches = []
     for index, unit in enumerate(units):
-        markers = SOURCE_ID_RE.finditer(unit.content)
+        markers = iter_active_source_id_matches(unit.content)
         if any(marker.group(1).casefold() == source_id.casefold() for marker in markers):
             marker_matches.append((index, unit))
     if len(marker_matches) == 1:
@@ -829,6 +831,9 @@ def add_classification_rule(
 
 
 def run_production_classifier(vault_dir=VAULT_DIR, lock_held_by_parent=False):
+    # A dashboard already open on A must not rebuild B after settings change.
+    child_env = delegated_lock_environment() if lock_held_by_parent else os.environ.copy()
+    child_env[WORKSPACE_ENV_VAR] = os.path.abspath(vault_dir)
     command = [
         sys.executable,
         os.path.join(SCRIPT_DIR, "hierarchical_classifier.py"),
@@ -844,7 +849,7 @@ def run_production_classifier(vault_dir=VAULT_DIR, lock_held_by_parent=False):
         result = subprocess.run(
             command,
             cwd=vault_dir,
-            env=delegated_lock_environment() if lock_held_by_parent else None,
+            env=child_env,
             capture_output=True,
             text=True,
             encoding="utf-8",

@@ -4,7 +4,8 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 SCRIPT_DIR="$ROOT/scripts"
 
-if [ -f "$ROOT/setup_workspace.sh" ]; then
+# The rebuild CLI initializes its selected workspace only for real writes.
+if [ "${1:-}" != "rebuild" ] && [ -f "$ROOT/setup_workspace.sh" ]; then
     sh "$ROOT/setup_workspace.sh"
 fi
 

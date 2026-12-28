@@ -17,7 +17,7 @@ from image_assets import (
     normalize_image_reference,
     resolve_local_image_path,
 )
-from workspace_paths import resolve_workspace_dir
+from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
 from inline_images import InlineImageError, decode_data_image, is_data_image_reference
 from notion_render import iter_markdown_image_references
 from process_lock import (
@@ -474,7 +474,7 @@ def parse_args():
     return parser.parse_args()
 
 
-def _main_unlocked():
+def _main_unlocked(vault_dir=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except AttributeError:
@@ -482,10 +482,12 @@ def _main_unlocked():
 
     args = parse_args()
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    vault_dir = resolve_workspace_dir(script_dir)
+    if vault_dir is None:
+        vault_dir = resolve_workspace_dir(script_dir)
     env_path = os.path.join(script_dir, ".env")
-    cache_path = os.path.join(script_dir, "cloudinary_cache.json")
-    report_path = os.path.join(script_dir, "reports", "cloudinary_cleanup_report.md")
+    state_dir = resolve_workspace_state_dir(script_dir, vault_dir)
+    cache_path = os.path.join(state_dir, "cloudinary_cache.json")
+    report_path = os.path.join(state_dir, "reports", "cloudinary_cleanup_report.md")
 
     load_env(env_path)
     try:
@@ -567,7 +569,7 @@ def main():
             "cloudinary-cleanup",
             command=command_text(__file__),
         ):
-            return _main_unlocked()
+            return _main_unlocked(vault_dir=vault_dir)
     except ProcessLockUnavailable as exc:
         print_lock_error(exc)
         return LOCK_BUSY_EXIT_CODE

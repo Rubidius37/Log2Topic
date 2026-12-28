@@ -188,6 +188,32 @@ namespace Log2TopicDesktop
             return File.Exists(bundledRules) ? bundledWorkspace : root;
         }
 
+        internal static string ResolveStatePath(string root, string workspaceRoot)
+        {
+            root = Path.GetFullPath(root);
+            workspaceRoot = Path.GetFullPath(workspaceRoot);
+            string bundledWorkspace = Path.Combine(root, "Workspace");
+            string scriptsRoot = Path.Combine(root, "scripts");
+            if (SamePath(workspaceRoot, bundledWorkspace))
+            {
+                return scriptsRoot;
+            }
+            if (SamePath(workspaceRoot, root))
+            {
+                return File.Exists(Path.Combine(bundledWorkspace, "Classification_Rules.md"))
+                    ? Path.Combine(scriptsRoot, "root-workspace") : scriptsRoot;
+            }
+            return Path.Combine(workspaceRoot, "scripts");
+        }
+
+        private static bool SamePath(string left, string right)
+        {
+            return string.Equals(
+                left.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                right.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static void Ensure(string root)
         {
             string workspaceRoot = ResolvePath(root);
@@ -219,7 +245,7 @@ namespace Log2TopicDesktop
         {
             try
             {
-                string metadataPath = Path.Combine(root, "scripts", "organizer_metadata.json");
+                string metadataPath = Path.Combine(ResolveStatePath(root, Path.GetDirectoryName(dailyLogsPath)), "organizer_metadata.json");
                 if (File.Exists(metadataPath) || Directory.GetFiles(dailyLogsPath, "*.md", SearchOption.AllDirectories).Length > 0)
                 {
                     return;
@@ -571,7 +597,7 @@ namespace Log2TopicDesktop
             menu.Items.Add(external);
             menu.Items.Add(new ToolStripSeparator());
             AddMenuItem(UiText.Get("Open workspace", "작업 폴더 열기"), delegate { OpenFolder(workspaceRoot); });
-            AddMenuItem(UiText.Get("Open run logs", "실행 로그 열기"), delegate { OpenFolder(Path.Combine(scriptsRoot, "reports")); });
+            AddMenuItem(UiText.Get("Open run logs", "실행 로그 열기"), delegate { OpenFolder(Path.Combine(WorkspaceBootstrap.ResolveStatePath(root, WorkspaceBootstrap.ResolvePath(root)), "reports")); });
             menu.Items.Add(new ToolStripSeparator());
             scheduleSummaryItem = new ToolStripMenuItem(ScheduleSummary(TraySettings.Load(settingsPath)));
             scheduleSummaryItem.Enabled = false;
@@ -732,7 +758,7 @@ namespace Log2TopicDesktop
         {
             try
             {
-                string metadataFile = Path.Combine(scriptsRoot, "organizer_metadata.json");
+                string metadataFile = Path.Combine(WorkspaceBootstrap.ResolveStatePath(root, WorkspaceBootstrap.ResolvePath(root)), "organizer_metadata.json");
                 if (!File.Exists(metadataFile))
                 {
                     return 0;

@@ -211,6 +211,7 @@ class ParallelRootSyncTests(unittest.TestCase):
 
     def test_failed_page_can_keep_its_last_known_link_url(self):
         state = {
+            "database_id": "database",
             "pages": {
                 "daily::Daily_Logs/a.md": {
                     "url": "https://www.notion.so/last-known-a"
@@ -241,7 +242,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                     "[[Daily_Logs/2026-08/260814 일지|260814 일지]]\n"
                 )
 
-            state = {"pages": {}}
+            state = {"database_id": "database", "pages": {}}
             unresolved = []
             managed = build_managed_wikilink_targets(
                 ["Daily_Logs/2026-08/260814 일지.md"]
@@ -317,6 +318,7 @@ class ParallelRootSyncTests(unittest.TestCase):
             sync_key = "subject::stable::Knowledge"
             content_hash = hash_sync_payload(sync_key, "unchanged\n", "Knowledge")
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -405,6 +407,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 build_image_asset_manifest(markdown, temp_dir)
             )
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -468,6 +471,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 build_image_asset_manifest(markdown, temp_dir)
             )
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -534,6 +538,7 @@ class ParallelRootSyncTests(unittest.TestCase):
 
             sync_key = "subject::stable::Knowledge"
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -832,7 +837,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 "page_id": "stable-page",
                 "content_hash": "last-successful-content",
             }
-            state = {"pages": {"daily::note": dict(original_entry)}}
+            state = {"database_id": "database", "pages": {"daily::note": dict(original_entry)}}
             with patch.object(sync_to_notion, "notion_api_request") as notion_api, patch.object(
                 sync_to_notion,
                 "get_or_upload_cloudinary_image",
@@ -891,7 +896,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                     sync_to_notion.NOTION_IMAGE_DELIVERY_EXTERNAL_ONLY_VERSION
                 ),
             }
-            state = {"pages": {sync_key: dict(original_entry)}}
+            state = {"database_id": "database", "pages": {sync_key: dict(original_entry)}}
             cloudinary_config = {
                 "cloud_name": "cloud",
                 "upload_preset": "preset",
@@ -948,7 +953,7 @@ class ParallelRootSyncTests(unittest.TestCase):
             with open(os.path.join(attachments_dir, "new.png"), "wb") as file_obj:
                 file_obj.write(PNG_HEADER + b"new-image")
 
-            state = {"pages": {}}
+            state = {"database_id": "database", "pages": {}}
             with patch.object(
                 sync_to_notion,
                 "get_or_upload_cloudinary_image",
@@ -971,7 +976,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                         sync_state=state,
                     )
 
-        self.assertEqual(state, {"pages": {}})
+        self.assertEqual(state, {"database_id": "database", "pages": {}})
         notion_api.assert_not_called()
 
     def test_legacy_image_delivery_state_is_revalidated_once(self):
@@ -993,6 +998,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 build_image_asset_manifest(markdown, temp_dir)
             )
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -1101,6 +1107,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 file_obj.write("updated review\n")
 
             state = {
+                "database_id": "database",
                 "pages": {
                     "timeline::Knowledge": {
                         "url": "https://www.notion.so/stable-review",
@@ -1391,6 +1398,7 @@ class ParallelRootSyncTests(unittest.TestCase):
 
             sync_key = "subject::stable::Knowledge"
             state = {
+                "database_id": "database",
                 "pages": {
                     sync_key: {
                         "url": "https://www.notion.so/stable",
@@ -1530,6 +1538,7 @@ class ParallelRootSyncTests(unittest.TestCase):
         hyphenated = "12345678-1234-1234-1234-1234567890AB"
         compact = "123456781234123412341234567890ab"
         state = {
+            "database_id": "database",
             "pages": {
                 "daily::a": {
                     "url": f"https://www.notion.so/Example-{compact}"
@@ -1595,7 +1604,7 @@ class ParallelRootSyncTests(unittest.TestCase):
         self.assertEqual(api.call_args_list[1].kwargs["data"]["start_cursor"], "cursor-2")
 
     def test_cleanup_plan_keeps_state_page_regardless_of_notion_order(self):
-        state = {"pages": {"daily::a": {"page_id": "page-b"}}}
+        state = {"database_id": "database", "pages": {"daily::a": {"page_id": "page-b"}}}
         for pages in (["page-a", "page-b"], ["page-b", "page-a"]):
             plan = build_orphan_cleanup_plan(
                 {"daily::a": pages},
@@ -1612,7 +1621,7 @@ class ParallelRootSyncTests(unittest.TestCase):
         plan = build_orphan_cleanup_plan(
             {"daily::a": ["page-a", "page-b"]},
             ["daily::a"],
-            sync_state={"pages": {"daily::a": {"page_id": "missing-page"}}},
+            sync_state={"database_id": "database", "pages": {"daily::a": {"page_id": "missing-page"}}},
         )
 
         allowed, reason = assess_orphan_cleanup_safety(

@@ -150,7 +150,7 @@ class NotionRetrySafetyTests(unittest.TestCase):
                 "page_id": "stable-page",
                 "content_hash": "last-successful-hash",
             }
-            state = {"pages": {sync_key: dict(original_entry)}}
+            state = {"database_id": "database", "pages": {sync_key: dict(original_entry)}}
             with patch.object(
                 sync_to_notion,
                 "query_existing_page",
@@ -196,7 +196,7 @@ class NotionRetrySafetyTests(unittest.TestCase):
                 file_obj.write("new body\n")
 
             sync_key = "daily::new"
-            state = {"pages": {}}
+            state = {"database_id": "database", "pages": {}}
             with patch.object(
                 sync_to_notion,
                 "query_existing_page",
@@ -224,7 +224,7 @@ class NotionRetrySafetyTests(unittest.TestCase):
                         sync_state=state,
                     )
 
-            self.assertEqual(state, {"pages": {}})
+            self.assertEqual(state, {"database_id": "database", "pages": {}})
 
             with patch.object(
                 sync_to_notion,
@@ -264,7 +264,7 @@ class NotionRetrySafetyTests(unittest.TestCase):
             with open(full_path, "w", encoding="utf-8") as file_obj:
                 file_obj.write("new body\n")
 
-            state = {"pages": {}}
+            state = {"database_id": "database", "pages": {}}
             create_payloads = []
 
             def fake_create(_url, _token, method="GET", data=None, **_kwargs):
@@ -317,7 +317,7 @@ class NotionRetrySafetyTests(unittest.TestCase):
 
         self.assertNotIn("children", create_payloads[0])
         delete_blocks.assert_called_once_with("token", ["partial-root"])
-        self.assertEqual(state, {"pages": {}})
+        self.assertEqual(state, {"database_id": "database", "pages": {}})
 
 
 if __name__ == "__main__":

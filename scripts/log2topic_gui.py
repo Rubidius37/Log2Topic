@@ -23,6 +23,7 @@ if SCRIPT_DIR not in sys.path:
 from atomic_io import load_json_state
 from configure_automation import load_settings
 from workspace_paths import resolve_workspace_dir as resolve_workspace_root
+from workspace_paths import resolve_workspace_state_dir
 
 APP_VERSION = "1.1.2"
 DEFAULT_CONFIG_PATH = os.path.join(SCRIPT_DIR, ".runtime", "tray_settings.json")
@@ -57,7 +58,18 @@ def tr(en_text, ko_text, is_korean=False):
     return ko_text if is_korean else en_text
 
 
-def read_needs_review_count(scripts_root=SCRIPT_DIR):
+def current_workspace_path(*parts):
+    return os.path.join(resolve_workspace_root(SCRIPT_DIR), *parts)
+
+
+def current_state_path(*parts):
+    workspace_dir = current_workspace_path()
+    return os.path.join(resolve_workspace_state_dir(SCRIPT_DIR, workspace_dir), *parts)
+
+
+def read_needs_review_count(scripts_root=None):
+    if scripts_root is None:
+        scripts_root = current_state_path()
     metadata_path = os.path.join(scripts_root, "organizer_metadata.json")
     try:
         data = load_json_state(
@@ -218,7 +230,7 @@ def run_tkinter_gui(settings_only=False):
 
     settings = load_settings(DEFAULT_CONFIG_PATH)
     is_ko = detect_is_korean(settings)
-    workspace_dir = resolve_workspace_root(ROOT_DIR)
+    workspace_dir = current_workspace_path()
 
     root = tk.Tk()
     root.title(
@@ -254,7 +266,7 @@ def run_tkinter_gui(settings_only=False):
         status_var.set(tr("Updating local documents...", "로컬 문서 갱신 중...", is_ko))
 
         def _done(rc):
-            needs_review = read_needs_review_count(SCRIPT_DIR)
+            needs_review = read_needs_review_count()
             msg = format_local_update_notification(rc, needs_review, is_ko)
             notify_status(msg)
 
@@ -336,20 +348,20 @@ def run_tkinter_gui(settings_only=False):
         ttk.Button(
             folders_row,
             text=tr("Open Workspace", "Workspace 열기", is_ko),
-            command=lambda: open_path_in_file_manager(workspace_dir, True),
+            command=lambda: open_path_in_file_manager(current_workspace_path(), True),
         ).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(
             folders_row,
             text=tr("Open Daily_Logs", "Daily_Logs 열기", is_ko),
             command=lambda: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Daily_Logs"), True
+                current_workspace_path("Daily_Logs"), True
             ),
         ).pack(side="left", fill="x", expand=True, padx=4)
         ttk.Button(
             folders_row,
             text=tr("Open Topic_Reviews", "Topic_Reviews 열기", is_ko),
             command=lambda: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Topic_Reviews"), True
+                current_workspace_path("Topic_Reviews"), True
             ),
         ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -590,7 +602,6 @@ def run_system_tray(show_settings=False):
 
     settings = load_settings(DEFAULT_CONFIG_PATH)
     is_ko = detect_is_korean(settings)
-    workspace_dir = resolve_workspace_root(ROOT_DIR)
 
     icon_path = os.path.join(ROOT_DIR, "assets", "log2topic.png")
     if os.path.isfile(icon_path):
@@ -607,7 +618,7 @@ def run_system_tray(show_settings=False):
         )
 
         def _done(rc):
-            needs_review = read_needs_review_count(SCRIPT_DIR)
+            needs_review = read_needs_review_count()
             msg = format_local_update_notification(rc, needs_review, is_ko)
             send_desktop_notification("Log2Topic", msg)
 
@@ -669,36 +680,36 @@ def run_system_tray(show_settings=False):
     folders_menu = pystray.Menu(
         pystray.MenuItem(
             tr("Workspace", "작업공간 (Workspace)", is_ko),
-            lambda _i, _m: open_path_in_file_manager(workspace_dir, True),
+            lambda _i, _m: open_path_in_file_manager(current_workspace_path(), True),
         ),
         pystray.MenuItem(
             tr("Daily logs (Daily_Logs)", "원본 일지 (Daily_Logs)", is_ko),
             lambda _i, _m: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Daily_Logs"), True
+                current_workspace_path("Daily_Logs"), True
             ),
         ),
         pystray.MenuItem(
             tr("Subject documents (Subject)", "주제별 문서 (Subject)", is_ko),
             lambda _i, _m: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Subject"), True
+                current_workspace_path("Subject"), True
             ),
         ),
         pystray.MenuItem(
             tr("Topic reviews (Topic_Reviews)", "주제별 리뷰 (Topic_Reviews)", is_ko),
             lambda _i, _m: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Topic_Reviews"), True
+                current_workspace_path("Topic_Reviews"), True
             ),
         ),
         pystray.MenuItem(
             tr("Classification rules (Classification_Rules.md)", "분류 규칙 (Classification_Rules.md)", is_ko),
             lambda _i, _m: open_path_in_file_manager(
-                os.path.join(workspace_dir, "Classification_Rules.md"), False
+                current_workspace_path("Classification_Rules.md"), False
             ),
         ),
         pystray.MenuItem(
             tr("Run reports (scripts/reports)", "실행 보고서 (scripts/reports)", is_ko),
             lambda _i, _m: open_path_in_file_manager(
-                os.path.join(SCRIPT_DIR, "reports"), True
+                current_state_path("reports"), True
             ),
         ),
     )

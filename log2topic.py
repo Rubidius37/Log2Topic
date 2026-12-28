@@ -11,21 +11,25 @@ SCRIPTS_DIR = os.path.join(ROOT_DIR, "scripts")
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
-from workspace_paths import resolve_workspace_dir
+from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
 
 
-def ensure_workspace():
+def ensure_workspace(read_only=False):
     workspace_dir = resolve_workspace_dir(SCRIPTS_DIR)
     rules_path = os.path.join(workspace_dir, "Classification_Rules.md")
     if not os.path.isfile(rules_path):
         print(f"[ERROR] Classification rules were not found: {rules_path}", file=sys.stderr)
         return False
+    if read_only:
+        return True
     daily_dir = os.path.join(workspace_dir, "Daily_Logs")
     attachments_dir = os.path.join(workspace_dir, "attachments")
     os.makedirs(daily_dir, exist_ok=True)
     os.makedirs(attachments_dir, exist_ok=True)
 
-    metadata_path = os.path.join(SCRIPTS_DIR, "organizer_metadata.json")
+    metadata_path = os.path.join(
+        resolve_workspace_state_dir(SCRIPTS_DIR, workspace_dir), "organizer_metadata.json"
+    )
     has_md = any(
         fname.lower().endswith(".md")
         for _r, _d, files in os.walk(daily_dir)
@@ -113,7 +117,9 @@ def main(argv=None):
         print_help()
         return 0
 
-    if not ensure_workspace():
+    read_only = bool(args and args[0] in {"update", "local", "rebuild"}
+                     and "--dry-run" in args[1:])
+    if not ensure_workspace(read_only=read_only):
         return 1
 
     if args:
@@ -143,7 +149,8 @@ def main(argv=None):
             return run_full_notion_sync(rest)
         if cmd == "rebuild":
             auto_yes = any(a in {"--yes", "-y"} for a in rest)
-            if not auto_yes:
+            classifier_args = [a for a in rest if a not in {"--yes", "-y", "--nopause"}]
+            if not auto_yes and "--dry-run" not in classifier_args:
                 print("This rebuilds Source ID markers after replacing the source-log corpus.")
                 print("Existing source files are backed up under scripts/source_id_backups/rebuild.")
                 try:
@@ -163,6 +170,7 @@ def main(argv=None):
                     "--metadata-file",
                     "organizer_metadata.json",
                     "--rebuild-source-ids",
+                    *classifier_args,
                 ],
             )
         if cmd in {"schedule", "settings"}:

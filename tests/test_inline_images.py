@@ -132,7 +132,7 @@ class InlineSyncTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.vault = Path(self.temp.name).resolve()
-        sync._cloudinary_cache = {}
+        sync._cloudinary_cache = None
         sync._image_sha1_cache.clear()
 
     def tearDown(self):
@@ -182,7 +182,7 @@ class InlineSyncTests(unittest.TestCase):
         path = self.vault / "Daily_Logs/note.md"
         path.parent.mkdir()
         path.write_text("![diagram](" + data_url(SVG) + ")", encoding="utf-8")
-        state = {"pages": {"daily::note": {"url": URL, "content_hash": "previous"}}}
+        state = {"database_id": "example", "pages": {"daily::note": {"url": URL, "content_hash": "previous"}}}
         original = copy.deepcopy(state)
         with patch.object(sync, "upload_to_cloudinary", side_effect=sync.CloudinaryUploadError("timeout")), patch.object(sync, "query_existing_page") as query, patch.object(sync, "replace_page_content_in_place") as replace:
             with self.assertRaisesRegex(sync.CloudinaryUploadError, "timeout"):
@@ -213,7 +213,7 @@ class InlineSyncTests(unittest.TestCase):
         rejected = data_url(b'<svg><foreignObject/></svg>')
         markdown = "before\n![valid](" + valid + ")\n![rejected](" + rejected + ")\nafter"
         path.write_text(markdown, encoding="utf-8")
-        state = {"pages": {}}
+        state = {"database_id": "example", "pages": {}}
         with patch.object(sync, "upload_to_cloudinary", return_value={"url": URL}), patch.object(sync, "save_cloudinary_cache"), patch.object(sync, "query_existing_page", return_value={"id": "example-page", "url": URL}) as query, patch.object(sync, "replace_page_content_in_place") as replace:
             for _ in range(2):
                 result = sync.create_or_update_notion_page(

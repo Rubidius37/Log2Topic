@@ -125,7 +125,7 @@ class AtomicStateTests(unittest.TestCase):
             image_path = os.path.join(vault_dir, "image.png")
             with open(image_path, "wb") as file_obj:
                 file_obj.write(PNG_HEADER + b"image")
-            sync_to_notion._cloudinary_cache = {}
+            sync_to_notion._cloudinary_cache = None
             try:
                 with patch.object(
                     sync_to_notion,

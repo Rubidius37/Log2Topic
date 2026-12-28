@@ -24,6 +24,7 @@ scripts/notion_sync_state.json
 scripts/notion_sync_state_hierarchical.json
 scripts/source_id_backups/
 scripts/.runtime/
+scripts/root-workspace/
 scripts/__pycache__/
 __pycache__/
 *.pyc

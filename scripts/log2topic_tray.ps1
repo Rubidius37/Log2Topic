@@ -10,10 +10,6 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
 $vaultRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
-$workspaceRoot = Join-Path $vaultRoot "Workspace"
-if (-not (Test-Path -LiteralPath (Join-Path $workspaceRoot "Classification_Rules.md") -PathType Leaf)) {
-    $workspaceRoot = $vaultRoot
-}
 $runtimeDir = Join-Path $PSScriptRoot ".runtime"
 $configPath = Join-Path $runtimeDir "tray_settings.json"
 $configurationScript = Join-Path $PSScriptRoot "configure_automation.ps1"
@@ -79,6 +75,7 @@ function Get-DefaultSettings {
         ui_language = "Auto"
         prune_backups = $false
         backup_retention_count = 100
+        workspace_path = ""
     }
 }
 
@@ -89,8 +86,8 @@ function Get-TraySettings {
     }
 
     try {
-        $saved = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-        foreach ($propertyName in @("start_at_logon", "schedule_mode", "external_service", "schedule_time", "schedule_days", "run_missed", "ui_language", "prune_backups", "backup_retention_count")) {
+        $saved = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($propertyName in @("start_at_logon", "schedule_mode", "external_service", "schedule_time", "schedule_days", "run_missed", "ui_language", "prune_backups", "backup_retention_count", "workspace_path")) {
             if ($null -ne $saved.PSObject.Properties[$propertyName]) {
                 $defaults.$propertyName = $saved.$propertyName
             }
@@ -110,6 +107,44 @@ function Get-TraySettings {
         ) | Out-Null
         return $defaults
     }
+}
+
+function Get-WorkspaceRoot {
+    $selected = $env:LOG2TOPIC_WORKSPACE
+    if ([string]::IsNullOrWhiteSpace($selected)) {
+        $selected = [string](Get-TraySettings).workspace_path
+    }
+    if (-not [string]::IsNullOrWhiteSpace($selected)) {
+        $selected = $selected.Trim()
+        if ($selected -eq "~") {
+            $selected = [Environment]::GetFolderPath("UserProfile")
+        }
+        elseif ($selected.StartsWith("~/") -or $selected.StartsWith("~\")) {
+            $selected = Join-Path ([Environment]::GetFolderPath("UserProfile")) $selected.Substring(2)
+        }
+        return [IO.Path]::GetFullPath($selected)
+    }
+    $bundled = Join-Path $vaultRoot "Workspace"
+    if (Test-Path -LiteralPath (Join-Path $bundled "Classification_Rules.md") -PathType Leaf) {
+        return $bundled
+    }
+    return $vaultRoot
+}
+
+function Get-WorkspaceStateDirectory {
+    $workspace = [IO.Path]::GetFullPath((Get-WorkspaceRoot)).TrimEnd('\', '/')
+    $bundled = [IO.Path]::GetFullPath((Join-Path $vaultRoot "Workspace")).TrimEnd('\', '/')
+    $application = [IO.Path]::GetFullPath($vaultRoot).TrimEnd('\', '/')
+    if ([string]::Equals($workspace, $bundled, [StringComparison]::OrdinalIgnoreCase)) {
+        return $PSScriptRoot
+    }
+    if ([string]::Equals($workspace, $application, [StringComparison]::OrdinalIgnoreCase)) {
+        if (Test-Path -LiteralPath (Join-Path $bundled "Classification_Rules.md") -PathType Leaf) {
+            return (Join-Path $PSScriptRoot "root-workspace")
+        }
+        return $PSScriptRoot
+    }
+    return (Join-Path $workspace "scripts")
 }
 
 function Test-UseKoreanUi {
@@ -459,11 +494,11 @@ $fullNotionItem.Add_Click({
     Start-InternalBatch -Filename "run_notion_sync.bat"
     Show-Notification -Title "Log2Topic" -Message (Get-UiText "Starting full Notion sync." "전체 Notion 동기화를 시작했습니다.")
 })
-$openWorkspaceItem.Add_Click({ Open-PathInExplorer -Path $workspaceRoot })
-$openLogsItem.Add_Click({ Open-PathInExplorer -Path (Join-Path $PSScriptRoot "reports") })
+$openWorkspaceItem.Add_Click({ Open-PathInExplorer -Path (Get-WorkspaceRoot) })
+$openLogsItem.Add_Click({ Open-PathInExplorer -Path (Join-Path (Get-WorkspaceStateDirectory) "reports") })
 $script:scheduleMenuItem.Enabled = $false
 $settingsItem.Add_Click({ Show-SettingsDialog })
-$script:notifyIcon.Add_DoubleClick({ Open-PathInExplorer -Path $workspaceRoot })
+$script:notifyIcon.Add_DoubleClick({ Open-PathInExplorer -Path (Get-WorkspaceRoot) })
 $exitItem.Add_Click({ [Windows.Forms.Application]::ExitThread() })
 $script:notifyIcon.ContextMenuStrip = $contextMenu
 

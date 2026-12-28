@@ -61,6 +61,23 @@ def normalize_notion_page_id(page_id):
     return value.casefold()
 
 
+def bind_notion_sync_state(sync_state, database_id):
+    """Only reuse page identities and hashes confirmed for this destination."""
+    if not isinstance(sync_state, dict):
+        return False
+    destination = normalize_notion_page_id(database_id)
+    if not destination:
+        raise StateFileError("A Notion database ID is required to bind sync state.")
+    if normalize_notion_page_id(sync_state.get("database_id")) == destination:
+        return False
+
+    # Legacy state has no destination identity. Re-query its Sync Keys in the
+    # selected database instead of trusting cached URLs, IDs, or content hashes.
+    sync_state["database_id"] = destination
+    sync_state["pages"] = {}
+    return True
+
+
 def extract_notion_page_id_from_url(url):
     matches = re.findall(r"[0-9a-fA-F]{32}", str(url or ""))
     if not matches:
@@ -105,9 +122,11 @@ def save_notion_sync_state(script_dir, state, filename=NOTION_SYNC_STATE_FILENAM
     atomic_write_json(state_filepath, state)
 
 
-def add_cached_url_fallback(sync_state, sync_key, relative_path, url_map):
+def add_cached_url_fallback(sync_state, sync_key, relative_path, url_map, database_id=None):
     if not isinstance(sync_state, dict) or not isinstance(url_map, dict):
         return False
+    if database_id is not None:
+        bind_notion_sync_state(sync_state, database_id)
     state_pages = sync_state.get("pages", {})
     if not isinstance(state_pages, dict):
         return False

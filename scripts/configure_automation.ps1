@@ -265,8 +265,7 @@ if ($resolvedWorkspacePath -or $RuleTemplate) {
     $resolveBat = Join-Path $PSScriptRoot "resolve_python.bat"
     if (Test-Path -LiteralPath $resolveBat -PathType Leaf) {
         $targetWs = if ($resolvedWorkspacePath) { $resolvedWorkspacePath } else { Join-Path $vaultRoot "Workspace" }
-        $backupRoot = Join-Path $PSScriptRoot "source_id_backups"
-        $pyCode = "import sys; sys.path.insert(0, r'$PSScriptRoot'); from workspace_paths import ensure_workspace_initialized; ensure_workspace_initialized(r'$targetWs', template_name=r'$RuleTemplate' or None, backup_root=r'$backupRoot')"
+        $pyCode = "import os, sys; sys.path.insert(0, r'$PSScriptRoot'); from workspace_paths import ensure_workspace_initialized, resolve_workspace_state_dir; ensure_workspace_initialized(r'$targetWs', template_name=r'$RuleTemplate' or None, backup_root=os.path.join(resolve_workspace_state_dir(r'$PSScriptRoot', r'$targetWs'), 'source_id_backups'))"
         cmd.exe /d /c "call `"$resolveBat`" && %PYTHON_CMD% -c `"$pyCode`"" | Out-Null
     }
 }
