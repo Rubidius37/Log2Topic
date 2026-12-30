@@ -799,6 +799,9 @@ def add_classification_rule(
 def run_production_classifier(vault_dir=VAULT_DIR, lock_held_by_parent=False):
     # A dashboard already open on A must not rebuild B after settings change.
     child_env = delegated_lock_environment() if lock_held_by_parent else os.environ.copy()
+    if lock_held_by_parent:
+        # Edits report errors inside the dashboard, not to the initial tray request.
+        child_env.pop("LOG2TOPIC_TRAY_REQUEST", None)
     child_env[WORKSPACE_ENV_VAR] = os.path.abspath(vault_dir)
     command = [
         sys.executable,

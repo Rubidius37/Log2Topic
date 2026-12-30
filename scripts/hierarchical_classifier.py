@@ -161,14 +161,50 @@ class RuleNode:
     explicit: bool = False
 
 
+def _invalid_name_reason(name):
+    invalid = next((ch for ch in name if ch in '\\/<>:"|?*'), None)
+    if invalid:
+        return (f"Remove {invalid} from the category name.", f"분류명에서 {invalid} 문자를 제거하세요.")
+    if name.endswith((".", " ")):
+        return ("Remove the trailing dot or space.", "분류명 끝의 마침표나 공백을 제거하세요.")
+    if re.search(r'[\x00-\x1f]', name):
+        return ("Remove control characters.", "분류명에서 제어 문자를 제거하세요.")
+    return ("Use a non-reserved folder name.", "폴더명으로 쓸 수 없는 예약어를 변경하세요.")
+
+
+def _notify_tray_of_rule_error(tree):
+    """Only an explicitly tagged tray launch receives a short, non-sensitive diagnostic."""
+    request = os.environ.get("LOG2TOPIC_TRAY_REQUEST", "")
+    if not re.fullmatch(r"(ko|en)-[0-9a-f]{32}", request) or not tree.first_issue:
+        return
+    line, (english, korean_text) = tree.first_issue
+    korean = request.startswith("ko-")
+    where = (f" {line}행" if korean else f" line {line}") if line else ""
+    message = f"Classification_Rules.md{where} — {korean_text if korean else english}"
+    try:
+        # One exclusive file per child process, independent of the dashboard log.
+        folder = os.environ.get("TEMP") if os.name == "nt" else None
+        path = os.path.join(folder or tempfile.gettempdir(), f"Log2Topic-{request}.txt")
+        with open(path, "x", encoding="utf-8") as file_obj:
+            file_obj.write(message)
+    except OSError:
+        pass  # The original CLI error and failure status must still be returned.
+
+
 class RuleTree:
     def __init__(self):
         self.nodes = {}
         self.children = defaultdict(dict)
         self.errors = []
+        self.first_issue = None
         self.warnings = []
 
-    def ensure_path(self, path, explicit=False):
+    def rule_error(self, line, detail, reasons):
+        self.errors.append(f"Line {line}: {detail}" if line else detail)
+        if self.first_issue is None:
+            self.first_issue = line, reasons
+
+    def ensure_path(self, path, explicit=False, line_number=None):
         for size in range(1, len(path) + 1):
             partial = tuple(path[:size])
             node = self.nodes.setdefault(partial, RuleNode(path=partial))
@@ -178,9 +214,11 @@ class RuleTree:
             normalized = normalize_name(partial[-1])
             existing = self.children[parent].get(normalized)
             if existing and existing != partial[-1]:
-                self.errors.append(
+                self.rule_error(
+                    line_number,
                     f"Ambiguous sibling names under {' > '.join(parent) or '(root)'}: "
-                    f"{existing!r} and {partial[-1]!r}"
+                    f"{existing!r} and {partial[-1]!r}",
+                    ("Two sibling names match after normalization.", "같은 상위 분류 아래에 동일하게 인식되는 이름이 있습니다."),
                 )
             self.children[parent][normalized] = partial[-1]
         return self.nodes[tuple(path)]
@@ -190,9 +228,9 @@ class RuleTree:
             for name in path:
                 validate_category_name(name)
         except ValueError as exc:
-            self.errors.append(f"Line {line_number}: {exc}")
+            self.rule_error(line_number, str(exc), _invalid_name_reason(name))
             return
-        node = self.ensure_path(path, explicit=True)
+        node = self.ensure_path(path, explicit=True, line_number=line_number)
         existing = set(node.keywords)
         for keyword in keywords:
             normalized = keyword.strip().casefold()
@@ -258,7 +296,8 @@ def parse_rules_from_markdown(rules_filepath):
             continue
         deepest = max(populated)
         if any(not inherited[index] for index in range(deepest + 1)):
-            tree.errors.append(f"Line {line_number}: category level is missing before a child level.")
+            tree.rule_error(line_number, "category level is missing before a child level.",
+                            ("Fill in the missing parent category.", "누락된 상위 분류를 입력하세요."))
             continue
 
         path = tuple(inherited[: deepest + 1])
@@ -267,7 +306,8 @@ def parse_rules_from_markdown(rules_filepath):
         tree.add_rule(path, keywords, line_number)
 
     if not tree.nodes:
-        tree.errors.append("No category rows were found in Classification_Rules.md.")
+        tree.rule_error(None, "No category rows were found in Classification_Rules.md.",
+                        ("No category rows found. Check the table.", "분류 행을 찾지 못했습니다. 규칙 표를 확인하세요."))
     return tree
 
 
@@ -1749,6 +1789,7 @@ def _main_unlocked(argv=None, vault_dir=None):
     tree = parse_rules_from_markdown(rules_path)
     print(f"Loaded {len(tree.nodes)} category nodes from the inherited table.")
     if tree.errors:
+        _notify_tray_of_rule_error(tree)
         for error in tree.errors:
             print(f"Rule error: {error}")
         return 2

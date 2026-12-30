@@ -13,7 +13,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
+import uuid
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -194,14 +196,14 @@ def build_configure_args(settings):
     return args
 
 
-def run_log2topic_subcommand(subcommand, extra_args=(), on_complete=None):
+def run_log2topic_subcommand(subcommand, extra_args=(), on_complete=None, *, env=None):
     log2topic_py = os.path.join(ROOT_DIR, "log2topic.py")
     cmd = [sys.executable, "-u", log2topic_py, subcommand, *extra_args]
 
     def _worker():
         rc = 1
         try:
-            proc = subprocess.run(cmd, cwd=ROOT_DIR)
+            proc = subprocess.run(cmd, cwd=ROOT_DIR, env=env)
             rc = proc.returncode
         except Exception:
             rc = 1
@@ -211,6 +213,37 @@ def run_log2topic_subcommand(subcommand, extra_args=(), on_complete=None):
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
     return thread
+
+
+def run_classification(command, is_ko, notify):
+    request = ("ko-" if is_ko else "en-") + uuid.uuid4().hex
+    folder = tempfile.gettempdir()
+    path = os.path.join(folder, f"Log2Topic-{request}.txt")
+    env = dict(os.environ, LOG2TOPIC_TRAY_REQUEST=request, TEMP=folder, TMPDIR=folder)
+
+    def done(rc):
+        if not rc:
+            if command == "update":
+                notify(format_local_update_notification(0, read_needs_review_count(), is_ko))
+            return
+        message = (tr("Could not open classification review. Check run logs.",
+                      "분류 검토 대시보드를 열 수 없습니다. 실행 로그를 확인하세요.", is_ko)
+                   if command == "review" else format_local_update_notification(rc, 0, is_ko))
+        try:
+            with open(path, encoding="utf-8") as result:
+                detail = result.read(256)
+            if detail.startswith("Classification_Rules.md"):
+                message = detail
+        except (OSError, UnicodeError):
+            pass
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        notify(message)
+
+    return run_log2topic_subcommand(command, ["--nopause"], on_complete=done, env=env)
 
 
 def has_graphical_display():
@@ -264,19 +297,13 @@ def run_tkinter_gui(settings_only=False):
 
     def trigger_local_update():
         status_var.set(tr("Updating local documents...", "로컬 문서 갱신 중...", is_ko))
-
-        def _done(rc):
-            needs_review = read_needs_review_count()
-            msg = format_local_update_notification(rc, needs_review, is_ko)
-            notify_status(msg)
-
-        run_log2topic_subcommand("update", ["--nopause"], on_complete=_done)
+        run_classification("update", is_ko, notify_status)
 
     def trigger_dashboard():
         status_var.set(
             tr("Opening classification review dashboard...", "분류 검토 대시보드를 여는 중...", is_ko)
         )
-        run_log2topic_subcommand("review", ["--nopause"])
+        run_classification("review", is_ko, notify_status)
 
     def trigger_sync(subcmd, start_label_en, start_label_ko):
         status_var.set(tr(start_label_en, start_label_ko, is_ko))
@@ -577,6 +604,7 @@ def run_tkinter_gui(settings_only=False):
     status_bar = ttk.Label(
         main_pad,
         textvariable=status_var,
+        wraplength=500,
         relief="sunken",
         anchor="w",
         padding=(6, 4),
@@ -611,25 +639,26 @@ def run_system_tray(show_settings=False):
         draw = ImageDraw.Draw(image)
         draw.rectangle([14, 14, 50, 50], fill=(255, 255, 255, 255))
 
+    def show_result(icon, message):
+        if sys.platform == "win32" and getattr(icon, "HAS_NOTIFICATION", False):
+            icon.notify(message, "Log2Topic")
+        else:
+            send_desktop_notification("Log2Topic", message)
+
     def on_local_update(icon, _item):
         send_desktop_notification(
             "Log2Topic",
             tr("Updating local documents.", "로컬 문서 갱신을 시작했습니다.", is_ko),
         )
 
-        def _done(rc):
-            needs_review = read_needs_review_count()
-            msg = format_local_update_notification(rc, needs_review, is_ko)
-            send_desktop_notification("Log2Topic", msg)
+        run_classification("update", is_ko, lambda msg: show_result(icon, msg))
 
-        run_log2topic_subcommand("update", ["--nopause"], on_complete=_done)
-
-    def on_open_review(_icon, _item):
+    def on_open_review(icon, _item):
         send_desktop_notification(
             "Log2Topic",
             tr("Opening classification review.", "분류 검토 대시보드를 여는 중입니다.", is_ko),
         )
-        run_log2topic_subcommand("review", ["--nopause"])
+        run_classification("review", is_ko, lambda msg: show_result(icon, msg))
 
     def on_sync(subcmd, msg_en, msg_ko):
         def _handler(_icon, _item):

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,19 @@ class WindowsGuiWorkspaceStateTests(unittest.TestCase):
         harness.write_text("""using System;
 public static class StatePathHarness {
     public static void Main(string[] args) {
+        if (args.Length == 3) {
+            bool review = args[1] == "review";
+            string request = "ko-" + Guid.NewGuid().ToString("N");
+            using (var proc = Log2TopicDesktop.TrayApplicationContext.LaunchBatch(
+                args[0], review ? "run_classification_review_dashboard.bat" : "run_local.bat",
+                "--nopause", true, request)) {
+                if (!proc.WaitForExit(20000) || proc.ExitCode == 0) throw new Exception("Expected failure");
+            }
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            Console.WriteLine(Log2TopicDesktop.TrayApplicationContext.ClassificationFailure(request, review));
+            Console.WriteLine(Log2TopicDesktop.TrayApplicationContext.ClassificationFailure(request, review));
+            return;
+        }
         string workspace = args.Length > 1 ? args[1] : Log2TopicDesktop.WorkspaceBootstrap.ResolvePath(args[0]);
         Console.WriteLine(Log2TopicDesktop.WorkspaceBootstrap.ResolveStatePath(args[0], workspace));
     }
@@ -117,6 +131,36 @@ public static class StatePathHarness {
             self.assertEqual(self.resolve_state(root, root), str(root / "scripts" / "root-workspace"))
             external = root / "ExternalVault"
             self.assertEqual(self.resolve_state(root, external), str(external / "scripts"))
+
+    def test_compiled_tray_receives_current_failure_from_actual_launchers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "Test App"
+            scripts = app / "scripts"
+            scripts.mkdir(parents=True)
+            vault = Path(temp) / "Selected Vault"
+            vault.mkdir()
+            (vault / "Classification_Rules.md").write_text(
+                "\n" * 36 + "| Example | Private // Topic | | | | |\n", encoding="utf-8")
+            for path in (ROOT / "scripts").glob("*.py"):
+                shutil.copy2(path, scripts)
+            for filename in ("run_local.bat", "run_classification_review_dashboard.bat"):
+                shutil.copy2(ROOT / "scripts" / filename, scripts)
+            (scripts / "resolve_python.bat").write_text(
+                f'@echo off\nset PYTHON_CMD="{sys.executable}"\nexit /b 0\n', encoding="utf-8")
+            for command in ("review", "update"):
+                with self.subTest(command=command):
+                    result = subprocess.run(
+                        [str(self.executable), str(app), command, "failure"],
+                        env=dict(os.environ, LOG2TOPIC_WORKSPACE=str(vault), TEMP=temp, TMP=temp),
+                        capture_output=True, encoding="utf-8", errors="replace", timeout=30,
+                        creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    first, second = result.stdout.splitlines()[-2:]
+                    self.assertIn("Classification_Rules.md 37행", first)
+                    self.assertIn("/", first)
+                    self.assertNotIn("Private", first)
+                    self.assertNotIn("37행", second)
+                    self.assertFalse(list(Path(temp).glob("Log2Topic-*.txt")))
 
     def test_compiled_desktop_reloads_current_selection_from_settings(self):
         with tempfile.TemporaryDirectory() as temp:

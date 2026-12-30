@@ -563,17 +563,11 @@ namespace Log2TopicDesktop
                 });
             AddMenuItem(UiText.Get("Update local documents", "로컬 문서 갱신"), delegate
             {
-                Process proc = StartBatch("run_local.bat", "--nopause", false);
-                Notify(UiText.Get("Updating local documents.", "로컬 문서 갱신을 시작했습니다."));
-                if (proc != null)
-                {
-                    WatchLocalUpdateCompletion(proc);
-                }
+                StartClassification(false);
             });
             AddMenuItem(UiText.Get("Open classification review", "분류 검토 대시보드 열기"), delegate
             {
-                StartBatch("run_classification_review_dashboard.bat", "--nopause", true);
-                Notify(UiText.Get("Opening classification review.", "분류 검토 대시보드를 여는 중입니다."));
+                StartClassification(true);
             });
             menu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem external = new ToolStripMenuItem(UiText.Get("External services", "외부 서비스"));
@@ -669,7 +663,12 @@ namespace Log2TopicDesktop
 
         private Process StartBatch(string filename, string arguments, bool hidden)
         {
-            string batchPath = Path.Combine(scriptsRoot, filename);
+            return LaunchBatch(root, filename, arguments, hidden, null);
+        }
+
+        internal static Process LaunchBatch(string root, string filename, string arguments, bool hidden, string request)
+        {
+            string batchPath = Path.Combine(root, "scripts", filename);
             string comSpec = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
             string command = "/d /c \"\"" + batchPath + "\"";
             if (!string.IsNullOrWhiteSpace(arguments))
@@ -680,7 +679,12 @@ namespace Log2TopicDesktop
             ProcessStartInfo startInfo = new ProcessStartInfo(comSpec, command);
             startInfo.WorkingDirectory = root;
             startInfo.CreateNoWindow = hidden;
-            startInfo.UseShellExecute = !hidden;
+            startInfo.UseShellExecute = !hidden && request == null;
+            if (request != null)
+            {
+                startInfo.EnvironmentVariables["LOG2TOPIC_TRAY_REQUEST"] = request;
+                startInfo.EnvironmentVariables["TEMP"] = Path.GetTempPath();
+            }
             if (hidden)
             {
                 startInfo.WindowStyle = ProcessWindowStyle.Hidden;
@@ -688,11 +692,41 @@ namespace Log2TopicDesktop
             return Process.Start(startInfo);
         }
 
-        private void WatchLocalUpdateCompletion(Process proc)
+        internal static string ClassificationFailure(string request, bool review)
         {
+            string path = Path.Combine(Path.GetTempPath(), "Log2Topic-" + request + ".txt");
             try
             {
-                proc.EnableRaisingEvents = true;
+                if (File.Exists(path))
+                {
+                    string detail = File.ReadAllText(path, Encoding.UTF8);
+                    if (detail.StartsWith("Classification_Rules.md", StringComparison.Ordinal))
+                        return detail;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally
+            {
+                try { File.Delete(path); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return review
+                ? UiText.Get("Could not open classification review. Check classification_review_dashboard.log.",
+                             "분류 검토 대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요.")
+                : UiText.Get("Local document update failed. Check run logs.", "로컬 문서 갱신에 실패했습니다. 실행 로그를 확인하세요.");
+        }
+
+        private void StartClassification(bool review)
+        {
+            string request = UiText.Get("en-", "ko-") + Guid.NewGuid().ToString("N");
+            try
+            {
+                Process proc = LaunchBatch(root, review ? "run_classification_review_dashboard.bat" : "run_local.bat",
+                                           "--nopause", review, request);
+                Notify(review ? UiText.Get("Opening classification review.", "분류 검토 대시보드를 여는 중입니다.")
+                              : UiText.Get("Updating local documents.", "로컬 문서 갱신을 시작했습니다."));
                 proc.Exited += delegate
                 {
                     int exitCode = 1;
@@ -701,7 +735,11 @@ namespace Log2TopicDesktop
                     string message;
                     if (exitCode != 0)
                     {
-                        message = UiText.Get("Local document update failed. Check run logs.", "로컬 문서 갱신에 실패했습니다. 실행 로그를 확인하세요.");
+                        message = ClassificationFailure(request, review);
+                    }
+                    else if (review)
+                    {
+                        return; // Closing a working dashboard is normal.
                     }
                     else
                     {
@@ -717,18 +755,14 @@ namespace Log2TopicDesktop
                             message = UiText.Get("Local documents updated (0 items need review).", "로컬 문서 갱신 완료 (검토 필요 0건).");
                         }
                     }
-                    if (uiContext != null)
-                    {
-                        uiContext.Post(delegate { Notify(message); }, null);
-                    }
-                    else
-                    {
-                        Notify(message);
-                    }
+                    uiContext.Post(delegate { Notify(message, exitCode != 0); }, null);
                 };
+                // Register before enabling events, even if the command failed immediately.
+                proc.EnableRaisingEvents = true;
             }
-            catch
+            catch (Win32Exception)
             {
+                Notify(ClassificationFailure(request, review), true);
             }
         }
 
@@ -1163,12 +1197,12 @@ namespace Log2TopicDesktop
             return UiText.Get("Automatic update: off", "자동 동기화: 사용 안 함");
         }
 
-        private void Notify(string message)
+        private void Notify(string message, bool error = false)
         {
             notifyIcon.BalloonTipTitle = "Log2Topic";
             notifyIcon.BalloonTipText = message;
-            notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
-            notifyIcon.ShowBalloonTip(3500);
+            notifyIcon.BalloonTipIcon = error ? ToolTipIcon.Error : ToolTipIcon.Info;
+            notifyIcon.ShowBalloonTip(error ? 10000 : 3500);
         }
 
         protected override void ExitThreadCore()

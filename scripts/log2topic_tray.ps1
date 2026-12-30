@@ -187,6 +187,34 @@ function Show-Notification {
     $script:notifyIcon.ShowBalloonTip(3500)
 }
 
+$script:classificationJobs = New-Object Collections.ArrayList
+
+function Update-ClassificationJobs {
+    foreach ($job in $script:classificationJobs.ToArray()) {
+        if (-not $job.Process.HasExited) { continue }
+        $script:classificationJobs.Remove($job)
+        try {
+            if ($job.Process.ExitCode -eq 0) { continue }
+            $message = if ($job.Review) {
+                Get-UiText "Could not open classification review. Check classification_review_dashboard.log." "분류 검토 대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요."
+            } else {
+                Get-UiText "Local update failed. Check run logs." "로컬 문서 갱신에 실패했습니다. 실행 로그를 확인하세요."
+            }
+            try {
+                if ([IO.File]::Exists($job.Result)) {
+                    $detail = [IO.File]::ReadAllText($job.Result)
+                    if ($detail.StartsWith("Classification_Rules.md")) { $message = $detail }
+                }
+            } catch { }
+            Show-Notification -Title "Log2Topic" -Message $message -Icon Error
+        } finally {
+            $job.Process.Dispose()
+            try { [IO.File]::Delete($job.Result) } catch { }
+        }
+    }
+    if ($script:classificationJobs.Count -eq 0) { $script:classificationTimer.Stop() }
+}
+
 function Start-InternalBatch {
     param(
         [Parameter(Mandatory = $true)][string]$Filename,
@@ -201,7 +229,30 @@ function Start-InternalBatch {
     else {
         "`"`"$batchPath`" $Arguments`""
     }
-    if ($Hidden) {
+    if ($Filename -in @("run_local.bat", "run_classification_review_dashboard.bat")) {
+        $request = (Get-UiText "en-" "ko-") + [Guid]::NewGuid().ToString("N")
+        $info = New-Object Diagnostics.ProcessStartInfo
+        $info.FileName = $env:ComSpec
+        $info.Arguments = "/d /c $commandLine"
+        $info.WorkingDirectory = $vaultRoot
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = [bool]$Hidden
+        $info.EnvironmentVariables["LOG2TOPIC_TRAY_REQUEST"] = $request
+        $info.EnvironmentVariables["TEMP"] = [IO.Path]::GetTempPath()
+        try {
+            $process = [Diagnostics.Process]::Start($info)
+        } catch {
+            Show-Notification -Title "Log2Topic" -Message (Get-UiText "Could not start classification." "분류 작업을 시작할 수 없습니다.") -Icon Error
+            return
+        }
+        [void]$script:classificationJobs.Add([PSCustomObject]@{
+            Process = $process
+            Review = $Filename -eq "run_classification_review_dashboard.bat"
+            Result = Join-Path ([IO.Path]::GetTempPath()) "Log2Topic-$request.txt"
+        })
+        $script:classificationTimer.Start()
+    }
+    elseif ($Hidden) {
         Start-Process -FilePath $env:ComSpec -ArgumentList "/d /c $commandLine" -WorkingDirectory $vaultRoot -WindowStyle Hidden | Out-Null
     }
     else {
@@ -474,13 +525,16 @@ $settingsItem = $contextMenu.Items.Add((Get-UiText "Automation and sync settings
 [void]$contextMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
 $exitItem = $contextMenu.Items.Add((Get-UiText "Exit" "종료"))
 
+$script:classificationTimer = New-Object Windows.Forms.Timer
+$script:classificationTimer.Interval = 500
+$script:classificationTimer.Add_Tick({ Update-ClassificationJobs })
 $localItem.Add_Click({
-    Start-InternalBatch -Filename "run_local.bat"
     Show-Notification -Title "Log2Topic" -Message (Get-UiText "Updating local documents." "로컬 문서 갱신을 시작했습니다.")
+    Start-InternalBatch -Filename "run_local.bat" -Arguments "--nopause"
 })
 $reviewItem.Add_Click({
-    Start-InternalBatch -Filename "run_classification_review_dashboard.bat" -Arguments "--nopause" -Hidden
     Show-Notification -Title "Log2Topic" -Message (Get-UiText "Opening classification review." "분류 검토 대시보드를 여는 중입니다.")
+    Start-InternalBatch -Filename "run_classification_review_dashboard.bat" -Arguments "--nopause" -Hidden
 })
 $dailyNotionItem.Add_Click({
     Start-InternalBatch -Filename "run_notion_daily_sync.bat"
@@ -520,6 +574,8 @@ finally {
     if ($null -ne $firstRunTimer) {
         $firstRunTimer.Dispose()
     }
+    $script:classificationTimer.Dispose()
+    foreach ($job in $script:classificationJobs) { $job.Process.Dispose() }
     $script:notifyIcon.Visible = $false
     $contextMenu.Dispose()
     $script:notifyIcon.Dispose()

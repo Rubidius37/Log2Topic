@@ -131,6 +131,35 @@ class WorkspaceStateConsumerTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell consumers")
+    def test_powershell_tray_checks_the_current_dashboard_exit(self):
+        source = (ROOT / "scripts" / "log2topic_tray.ps1").read_text(encoding="utf-8-sig")
+        functions = [re.search(r"(?ms)^function " + name + r" \{.*?^\}", source).group()
+                     for name in ("Get-UiText", "Start-InternalBatch", "Update-ClassificationJobs")]
+        launcher = self.scripts / "run_classification_review_dashboard.bat"
+        launcher.write_text('@echo off\n>"%TEMP%Log2Topic-%LOG2TOPIC_TRAY_REQUEST%.txt" '
+                            'echo Classification_Rules.md line 8 - test\nexit /b 1\n', encoding="ascii")
+        probe = self.scripts / "tray-alert-probe.ps1"
+        probe.write_text("\n".join([
+            "$ErrorActionPreference = 'Stop'",
+            "Set-StrictMode -Version Latest",
+            f"$vaultRoot = {self.ps_quote(self.app)}",
+            f"$env:TMP = $env:TEMP = {self.ps_quote(self.root)}",
+            "$script:useKoreanUi = $false",
+            "$script:classificationJobs = New-Object Collections.ArrayList",
+            "$script:classificationTimer = New-Object Diagnostics.Stopwatch",
+            "function Show-Notification { param($Title, $Message, $Icon) Write-Output $Message }",
+            *functions,
+            'Start-InternalBatch -Filename "run_classification_review_dashboard.bat" -Arguments "--nopause" -Hidden',
+            "if (-not $script:classificationJobs[0].Process.WaitForExit(10000)) { throw 'Timeout' }",
+            "Update-ClassificationJobs",
+            "if ($script:classificationJobs.Count -or $script:classificationTimer.IsRunning) { throw 'Not stopped' }",
+        ]), encoding="utf-8-sig")
+        result = self.run_powershell("& " + self.ps_quote(probe))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), "Classification_Rules.md line 8 - test")
+        self.assertFalse(list(self.root.glob("Log2Topic-*.txt")))
+
+    @unittest.skipUnless(os.name == "nt", "Windows PowerShell consumers")
     def test_powershell_tray_resolves_current_workspace_each_time(self):
         source = (ROOT / "scripts" / "log2topic_tray.ps1").read_text(encoding="utf-8-sig")
         functions = []
