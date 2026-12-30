@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 > nul 2>&1
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 for %%I in ("%~dp0..") do set "ROOT=%%~fI\"
 set "SCRIPT_DIR=%~dp0"
@@ -14,17 +14,22 @@ if exist "%ROOT%setup_workspace.bat" (
 set "NO_PAUSE="
 set "SYNC_ARGS="
 set "CLASSIFY_ARGS="
-for %%A in (%*) do (
-    if /I "%%~A"=="--nopause" (
-        set "NO_PAUSE=1"
-    ) else if /I "%%~A"=="--no-persist-source-ids" (
-        set CLASSIFY_ARGS=!CLASSIFY_ARGS! "%%~A"
-    ) else if /I "%%~A"=="--initialize-source-ids" (
-        set CLASSIFY_ARGS=!CLASSIFY_ARGS! "%%~A"
-    ) else (
-        set SYNC_ARGS=!SYNC_ARGS! "%%~A"
-    )
-)
+:parse_args
+if "%~1"=="" goto args_done
+if /I "%~1"=="--nopause" goto no_pause_arg
+if /I "%~1"=="--no-persist-source-ids" goto classify_arg
+if /I "%~1"=="--initialize-source-ids" goto classify_arg
+set SYNC_ARGS=%SYNC_ARGS% %1
+goto next_arg
+:classify_arg
+set CLASSIFY_ARGS=%CLASSIFY_ARGS% %1
+goto next_arg
+:no_pause_arg
+set "NO_PAUSE=1"
+:next_arg
+shift
+goto parse_args
+:args_done
 
 echo ======================================================================
 echo  [Log2Topic] Update Local Notes and Sync Optional Notion Integration

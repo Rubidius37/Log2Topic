@@ -11,7 +11,7 @@ from document_utils import (
     _resolve_source_image_path, cleanup_generated_root,
     escape_markdown_link_label, make_markdown_link, normalize_rel_path,
     resolve_document_language, source_date_key, strip_markdown_target_title,
-    resolve_generated_path,
+    preflight_generated_paths, transform_markdown_prose,
 )
 from review_content import select_review_groups
 from review_model import build_review_model
@@ -107,32 +107,16 @@ def _rewrite_local_links(text, record, review_path, vault_dir):
             url += "#" + quote(fragment, safe="-._~")
         return f"[{escape_markdown_link_label(label or target)}]({url})"
 
-    rewritten = []
-    in_fence = False
-    fence_marker = ""
-    for line in text.split("\n"):
-        visible = re.sub(r"^\s*>\s?", "", line).lstrip()
-        opening = re.match(r"^(`{3,}|~{3,})", visible)
-        if opening:
-            marker = opening.group(1)
-            if not in_fence:
-                in_fence = True
-                fence_marker = marker
-            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
-                in_fence = False
-            rewritten.append(line)
-            continue
-        if in_fence or "[" not in line:
-            rewritten.append(line)
-            continue
-        if "![" in line:
-            line = IMAGE_TOKEN_RE.sub(image, line)
-        if "](" in line:
-            line = LOCAL_LINK.sub(markdown, line)
-        if "[[" in line:
-            line = WIKILINK.sub(wiki, line)
-        rewritten.append(line)
-    return "\n".join(rewritten)
+    def rewrite_prose(prose):
+        if "![" in prose:
+            prose = IMAGE_TOKEN_RE.sub(image, prose)
+        if "](" in prose:
+            prose = LOCAL_LINK.sub(markdown, prose)
+        if "[[" in prose:
+            prose = WIKILINK.sub(wiki, prose)
+        return prose
+
+    return transform_markdown_prose(text, rewrite_prose)
 
 
 def _record_links(record, review_path):
@@ -403,10 +387,9 @@ def _render_category(vault_dir, category, model):
 
 
 def _save_reviews(vault_dir, review_dir_name, desired):
-    destinations = {
-        relative: resolve_generated_path(vault_dir, review_dir_name, relative)
-        for relative in desired
-    }
+    destinations = preflight_generated_paths(
+        vault_dir, review_dir_name, desired, AUTO_GENERATED_REVIEW
+    )
     for relative, content in desired.items():
         destination = destinations[relative]
         fs_dest = filesystem_path(destination)
@@ -421,8 +404,9 @@ def _save_reviews(vault_dir, review_dir_name, desired):
     cleanup_generated_root(vault_dir, review_dir_name, set(desired), AUTO_GENERATED_REVIEW)
 
 
-def write_reviews(vault_dir, review_dir_name, generated_records, dry_run=False):
-    model = build_review_model(generated_records, review_dir_name)
+def write_reviews(vault_dir, review_dir_name, generated_records, dry_run=False, model=None):
+    if model is None:
+        model = build_review_model(generated_records, review_dir_name)
     desired = {model.review_paths[category]: _render_category(vault_dir, category, model)
                for category in sorted(model.groups)}
     if not dry_run:

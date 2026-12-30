@@ -15,6 +15,7 @@
     <div class="header-actions">
       <div class="review-count" aria-live="polite"><strong id="reviewCount">0</strong><span data-i18n="waiting">waiting</span></div>
       <button class="secondary-button" id="refreshButton" type="button" data-i18n="refresh">Refresh</button>
+      <button class="secondary-button" id="updateButton" type="button" data-i18n="updateDocuments">Update local documents</button>
     </div>
   </header>
 
@@ -25,6 +26,7 @@
     <button class="filter-button" type="button" data-filter="invalid-manual"><span data-i18n="invalidManual">Invalid manual path</span> <span id="countInvalid">0</span></button>
   </nav>
 
+  <div id="actionMessage" class="action-message" role="status" aria-live="polite"></div>
   <main class="app-shell">
     <aside class="review-queue" aria-label="Review queue" data-i18n-aria="reviewQueue">
       <div class="queue-header">
@@ -86,7 +88,6 @@
               <button class="secondary-button" id="addRuleButton" type="button" data-i18n="addRuleButton">Add rule</button>
             </div>
           </div>
-          <div id="actionMessage" class="action-message" aria-live="polite"></div>
           <button class="primary-button" id="applyButton" type="button" disabled data-i18n="apply">Apply selected categories</button>
         </aside>
       </div>

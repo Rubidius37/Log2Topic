@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
-from document_utils import parse_stem_date, strip_markdown_target_title
+from document_utils import markdown_image_scan_lines, parse_stem_date, strip_markdown_target_title
 from sync_contracts import (
     DAILY_LOGS_CATEGORY_NAME,
     NOTION_PROP_DATE,
@@ -40,11 +40,11 @@ def markdown_code_fence(line):
     return match[1][0], len(match[1]), match[2].strip()
 
 
-def image_token_matches(line):
-    code_spans = [match.span() for match in re.finditer(r"(`+)(.*?)\1", line)]
-    for match in IMAGE_TOKEN_RE.finditer(line):
-        if not any(start <= match.start() < end for start, end in code_spans):
-            yield match
+def image_token_matches(line, scan_line=None):
+    if scan_line is None:
+        scan_line = next(iter(markdown_image_scan_lines(line)), "")
+    for token in IMAGE_TOKEN_RE.finditer(scan_line):
+        yield IMAGE_TOKEN_RE.match(line, token.start())
 
 
 def iter_markdown_image_references(markdown):
@@ -288,11 +288,11 @@ def create_divider_block():
         "divider": {}
     }
 
-def split_line_by_image_tokens(stripped_line):
+def split_line_by_image_tokens(stripped_line, scan_line=None):
     parts = []
     pos = 0
 
-    for match in image_token_matches(stripped_line):
+    for match in image_token_matches(stripped_line, scan_line):
         text = stripped_line[pos:match.start()]
         if text:
             parts.append(("text", text))
@@ -346,6 +346,8 @@ def markdown_to_notion_blocks(
     image_block_factory=None,
 ):
     lines = markdown_text.splitlines()
+    scan_lines = (markdown_image_scan_lines(markdown_text)
+                  if "`" in markdown_text and "![" in markdown_text else lines)
     blocks = []
     list_stack = []
 
@@ -369,7 +371,9 @@ def markdown_to_notion_blocks(
         fence = markdown_code_fence(stripped_line)
 
         # 0. Image Block Handling
-        image_line_parts = None if in_code_block or fence else split_line_by_image_tokens(stripped_line)
+        image_line_parts = None if in_code_block or fence else split_line_by_image_tokens(
+            stripped_line, scan_lines[i].strip()
+        )
         if image_line_parts and not in_callout and not stripped_line.startswith(">"):
             list_stack = []
             for part_type, content in image_line_parts:
@@ -687,6 +691,50 @@ def has_notion_property(available_properties, property_name):
     return available_properties is None or property_name in available_properties
 
 
+NOTION_PROPERTY_TYPES = {
+    NOTION_PROP_SYNC_KEY: "rich_text", NOTION_PROP_DATE: "date",
+    NOTION_PROP_SOURCE_ID: "rich_text", NOTION_PROP_SOURCE_HEADING: "rich_text",
+    **{name: "select" for name in (
+        NOTION_PROP_LEVEL_1, NOTION_PROP_LEVEL_2, NOTION_PROP_LEVEL_3,
+        NOTION_PROP_LEVEL_4, NOTION_PROP_LEVEL_5,
+    )},
+}
+
+
+def notion_schema_signature(available_properties):
+    if not isinstance(available_properties, dict):
+        return None
+    return {name: prop.get("type") for name, prop in available_properties.items()
+            if isinstance(prop, dict) and
+            (name in NOTION_PROPERTY_TYPES or prop.get("type") == "title")}
+
+
+def validate_notion_schema(available_properties):
+    """Validate typed API schemas before uploading any content or images."""
+    if not has_notion_property(available_properties, NOTION_PROP_SYNC_KEY):
+        raise RuntimeError("Notion database is missing required rich_text property: Sync Key")
+    if not isinstance(available_properties, dict):
+        return
+    titles = [name for name, prop in available_properties.items()
+              if isinstance(prop, dict) and prop.get("type") == "title"]
+    if len(titles) != 1:
+        raise RuntimeError("Notion database must have exactly one title property.")
+    for name, kind in NOTION_PROPERTY_TYPES.items():
+        if name not in available_properties:
+            continue
+        prop = available_properties[name]
+        if not isinstance(prop, dict) or prop.get("type") != kind:
+            raise RuntimeError(f"Notion property '{name}' must have type '{kind}'.")
+
+
+def notion_title_property(available_properties):
+    if isinstance(available_properties, dict):
+        return next(name for name, prop in available_properties.items()
+                    if isinstance(prop, dict) and prop.get("type") == "title")
+    # Notion's stable title property ID also works when only names are available.
+    return NOTION_PROP_TITLE if available_properties is None else "title"
+
+
 def get_page_properties(
     filepath,
     relative_path,
@@ -696,6 +744,7 @@ def get_page_properties(
     category_path=None,
 ):
     """Constructs the Notion database properties dictionary for a log file with hierarchical categories."""
+    validate_notion_schema(available_properties)
     note_metadata = note_metadata or {}
     raw_title = get_markdown_stem(filepath).strip()
     date_str = format_date_for_notion(raw_title)
@@ -717,16 +766,15 @@ def get_page_properties(
     path_parts = [p for p in normalized_path.split("/") if p]
 
     properties = {
-        NOTION_PROP_TITLE: {
+        notion_title_property(available_properties): {
             "title": [{"text": {"content": clean_title}}]
         },
         NOTION_PROP_SYNC_KEY: {
             "rich_text": [{"text": {"content": sync_key}}]
-        },
-        NOTION_PROP_DATE: {
-            "date": {"start": date_str}
         }
     }
+    if has_notion_property(available_properties, NOTION_PROP_DATE):
+        properties[NOTION_PROP_DATE] = {"date": {"start": date_str}}
 
     if note_metadata.get("source_id") and has_notion_property(available_properties, NOTION_PROP_SOURCE_ID):
         properties[NOTION_PROP_SOURCE_ID] = {
@@ -738,9 +786,10 @@ def get_page_properties(
         }
 
     if path_parts and path_parts[0].lower() == "daily_logs":
-        properties[NOTION_PROP_LEVEL_1] = {
-            "select": {"name": DAILY_LOGS_CATEGORY_NAME}
-        }
+        if has_notion_property(available_properties, NOTION_PROP_LEVEL_1):
+            properties[NOTION_PROP_LEVEL_1] = {
+                "select": {"name": DAILY_LOGS_CATEGORY_NAME}
+            }
         return properties
 
     if category_path:
@@ -764,7 +813,7 @@ def get_page_properties(
         NOTION_PROP_LEVEL_5,
     ]
     for idx, key in enumerate(category_keys):
-        if idx < len(categories) and categories[idx]:
+        if idx < len(categories) and categories[idx] and has_notion_property(available_properties, key):
             properties[key] = {
                 "select": {"name": categories[idx]}
             }

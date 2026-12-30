@@ -26,7 +26,8 @@ from document_utils import (
     cleanup_generated_root, escape_markdown_link_label, is_prefix,
     make_markdown_link, normalize_rel_path, parse_stem_date,
     sanitize_filename, source_date_key, strip_markdown_target_title,
-    validate_category_name, resolve_generated_path,
+    validate_category_name, resolve_generated_path, preflight_generated_paths,
+    transform_markdown_prose,
 )
 from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
 from review_content import extract_review_blocks
@@ -327,6 +328,7 @@ def parse_markdown_into_units(filepath, tree, content=None):
     if content is None:
         with open(filepath, "r", encoding="utf-8") as file_obj:
             content = file_obj.read()
+    content = content.removeprefix("\ufeff")
     lines = content.splitlines()
 
     log_name = os.path.splitext(os.path.basename(filepath))[0].strip()
@@ -746,16 +748,13 @@ def rewrite_image_links_for_generated_document(content, source_filepath, generat
                 return f"[{escape_markdown_link_label(match.group(1))}]({url})"
         return match.group(0)
 
-    rewritten_lines = []
-    for line, in_code in source_lines_with_code_context(content, keepends=True):
-        if in_code or "[" not in line:
-            rewritten_lines.append(line)
-            continue
-        rewritten = IMAGE_TOKEN_RE.sub(replace_image, line) if "![" in line else line
+    def rewrite_prose(text):
+        rewritten = IMAGE_TOKEN_RE.sub(replace_image, text) if "![" in text else text
         if "](" in rewritten:
             rewritten = LOCAL_DOC_LINK_RE.sub(replace_doc_link, rewritten)
-        rewritten_lines.append(rewritten)
-    return "".join(rewritten_lines)
+        return rewritten
+
+    return transform_markdown_prose(content, rewrite_prose)
 
 
 def load_metadata(path):
@@ -973,6 +972,8 @@ def _find_Immediate_category_line(lines, after_line, max_line):
 
 
 def render_source_id_markers(original_content, markers, relocations=(), consolidations=()):
+    bom = "\ufeff" if original_content.startswith("\ufeff") else ""
+    original_content = original_content.removeprefix("\ufeff")
     newline = "\r\n" if "\r\n" in original_content else "\n"
     had_final_newline = original_content.endswith(("\n", "\r"))
     normalized_content, normalized_count = normalize_source_id_comments(original_content)
@@ -1090,7 +1091,7 @@ def render_source_id_markers(original_content, markers, relocations=(), consolid
         updated += newline
     heading_count = sum(placement == "heading" for _, _, placement, _ in pending)
     document_root_count = len(pending) - heading_count
-    return updated, len(pending), heading_count, document_root_count, normalized_count
+    return bom + updated, len(pending), heading_count, document_root_count, normalized_count
 
 
 def atomic_replace_text(filepath, content, stat_source=None):
@@ -1463,7 +1464,8 @@ def persist_source_marker_plans(plans, backup_root, vault_dir, dry_run=False, ma
     return total, heading_count, document_root_count, normalized_count, batch_backup_root
 
 
-def rebuild_source_id_markers(daily_logs_dir, vault_dir, backup_root, max_backup_batches=None):
+def rebuild_source_id_markers(daily_logs_dir, vault_dir, backup_root, max_backup_batches=None,
+                              *, expected_sources=None):
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     batch_backup_root = os.path.join(backup_root, "rebuild", timestamp)
     changed = 0
@@ -1476,6 +1478,8 @@ def rebuild_source_id_markers(daily_logs_dir, vault_dir, backup_root, max_backup
                 filepath = os.path.join(root, filename)
                 with open(filepath, "r", encoding="utf-8", newline="") as file_obj:
                     original_content = file_obj.read()
+                if expected_sources is not None and expected_sources.get(filepath) != original_content:
+                    raise RuntimeError(f"Source file changed before Source ID rebuild: {filepath}")
                 rebuilt_content = replace_active_source_id_comments(original_content, "")
                 if rebuilt_content == original_content:
                     continue
@@ -1562,9 +1566,9 @@ def build_subject_content(
 
 
 
-def write_reviews(vault_dir, review_dir_name, generated_records, dry_run=False):
+def write_reviews(vault_dir, review_dir_name, generated_records, dry_run=False, model=None):
     from review_renderer import write_reviews as render_reviews
-    return render_reviews(vault_dir, review_dir_name, generated_records, dry_run=dry_run)
+    return render_reviews(vault_dir, review_dir_name, generated_records, dry_run=dry_run, model=model)
 
 
 
@@ -1795,41 +1799,33 @@ def _main_unlocked(argv=None, vault_dir=None):
         args.dry_run and not args.no_persist_source_ids
     )
 
-    source_id_marker_count = 0
-    source_id_heading_marker_count = 0
-    source_id_document_root_marker_count = 0
-    source_id_normalized_marker_count = 0
     source_id_existing_marker_count = 0
     source_id_backup_batch = None
     marker_plans = []
     preview_sources = {}
     rebuild_backup_batch = None
+    rebuild_originals = {}
+    # Both preview and production classify the proposed text. A conflicting
+    # destination must stop the whole batch before source IDs or backups change.
     if args.rebuild_source_ids:
         if not args.production:
             print("Error: --rebuild-source-ids requires --production.")
             return 2
         try:
+            rebuilt_count = 0
+            for root, _dirs, filenames in os.walk(daily_logs_dir):
+                for filename in filenames:
+                    if not filename.casefold().endswith(".md"):
+                        continue
+                    filepath = os.path.join(root, filename)
+                    with open(filepath, encoding="utf-8", newline="") as file_obj:
+                        original = file_obj.read()
+                    rebuilt = replace_active_source_id_comments(original, "")
+                    rebuild_originals[filepath] = original
+                    preview_sources[filepath] = rebuilt
+                    rebuilt_count += rebuilt != original
             if args.dry_run:
-                rebuilt_count = 0
-                for root, _dirs, filenames in os.walk(daily_logs_dir):
-                    for filename in filenames:
-                        if not filename.casefold().endswith(".md"):
-                            continue
-                        filepath = os.path.join(root, filename)
-                        with open(filepath, encoding="utf-8", newline="") as file_obj:
-                            original = file_obj.read()
-                        rebuilt = replace_active_source_id_comments(original, "")
-                        preview_sources[filepath] = rebuilt
-                        rebuilt_count += rebuilt != original
                 print(f"Would rebuild Source ID markers in {rebuilt_count} source files.")
-            else:
-                rebuilt_count, rebuild_backup_batch = rebuild_source_id_markers(
-                    daily_logs_dir,
-                    vault_dir,
-                    source_id_backup_root,
-                    max_backup_batches=args.max_backup_batches,
-                )
-                print(f"Rebuilt Source ID markers in {rebuilt_count} source files.")
         except Exception as exc:
             print(f"Error: Source ID rebuild failed: {exc}")
             return 2
@@ -1844,31 +1840,18 @@ def _main_unlocked(argv=None, vault_dir=None):
                 allow_legacy_heading=allow_legacy_heading_fallback,
                 source_contents=preview_sources,
             )
-            if args.dry_run:
-                for plan in marker_plans:
-                    preview_sources[plan.filepath] = render_source_id_markers(
-                        plan.original_content, plan.markers, plan.relocations,
-                        plan.consolidations,
-                    )[0]
+            for plan in marker_plans:
+                preview_sources[plan.filepath] = render_source_id_markers(
+                    plan.original_content, plan.markers, plan.relocations,
+                    plan.consolidations,
+                )[0]
+                if args.dry_run:
                     for start, keep, found in plan.consolidations:
                         remaining = [source_id for _, source_id in found]
                         if keep in remaining:
                             remaining.remove(keep)
                         print(f"Would consolidate {plan.source_rel_path}:{start}: "
                               f"keep {keep}; remove {', '.join(remaining)}")
-            (
-                source_id_marker_count,
-                source_id_heading_marker_count,
-                source_id_document_root_marker_count,
-                source_id_normalized_marker_count,
-                source_id_backup_batch,
-            ) = persist_source_marker_plans(
-                marker_plans,
-                source_id_backup_root,
-                vault_dir,
-                dry_run=args.dry_run,
-                max_backup_batches=args.max_backup_batches,
-            )
         except Exception as exc:
             print(f"Error: Source ID persistence failed: {exc}")
             return 2
@@ -1889,10 +1872,10 @@ def _main_unlocked(argv=None, vault_dir=None):
         "needs_review": 0,
         "missing_level1": 0,
         "source_id_markers_existing": source_id_existing_marker_count,
-        "source_id_markers": source_id_marker_count,
-        "source_id_heading_markers": source_id_heading_marker_count,
-        "source_id_document_root_markers": source_id_document_root_marker_count,
-        "source_id_markers_normalized": source_id_normalized_marker_count,
+        "source_id_markers": 0,
+        "source_id_heading_markers": 0,
+        "source_id_document_root_markers": 0,
+        "source_id_markers_normalized": 0,
         "source_id_units_consolidated": sum(len(plan.consolidations) for plan in marker_plans),
         "source_id_markers_removed": sum(len(found) - 1 for plan in marker_plans
                                          for _, _, found in plan.consolidations),
@@ -2056,14 +2039,46 @@ def _main_unlocked(argv=None, vault_dir=None):
                 entries[source_id] = entry_record
 
     stats["generated_files"] = len(desired_subjects)
+    planned_reviews = None
     try:
-        subject_paths = {
-            rel_path: resolve_generated_path(vault_dir, args.output_dir, rel_path)
-            for rel_path in desired_subjects
-        }
+        subject_paths = preflight_generated_paths(
+            vault_dir, args.output_dir, desired_subjects, AUTO_GENERATED_SUBJECT
+        )
+        if not args.no_reviews:
+            from review_model import build_review_model
+            planned_reviews = build_review_model(generated_records, args.review_dir)
+            preflight_generated_paths(
+                vault_dir, args.review_dir, planned_reviews.review_paths.values(),
+                AUTO_GENERATED_REVIEW,
+            )
     except ValueError as exc:
         print(f"Error: {exc}")
         return 2
+    if args.rebuild_source_ids and not args.dry_run:
+        try:
+            rebuilt_count, rebuild_backup_batch = rebuild_source_id_markers(
+                daily_logs_dir, vault_dir, source_id_backup_root,
+                max_backup_batches=args.max_backup_batches, expected_sources=rebuild_originals,
+            )
+            print(f"Rebuilt Source ID markers in {rebuilt_count} source files.")
+        except Exception as exc:
+            print(f"Error: Source ID rebuild failed: {exc}")
+            return 2
+    if persist_source_ids:
+        try:
+            (
+                stats["source_id_markers"],
+                stats["source_id_heading_markers"],
+                stats["source_id_document_root_markers"],
+                stats["source_id_markers_normalized"],
+                source_id_backup_batch,
+            ) = persist_source_marker_plans(
+                marker_plans, source_id_backup_root, vault_dir,
+                dry_run=args.dry_run, max_backup_batches=args.max_backup_batches,
+            )
+        except Exception as exc:
+            print(f"Error: Source ID persistence failed: {exc}")
+            return 2
     if not args.dry_run:
         for rel_path, content in desired_subjects.items():
             full_path = subject_paths[rel_path]
@@ -2085,7 +2100,7 @@ def _main_unlocked(argv=None, vault_dir=None):
     review_paths = []
     if not args.no_reviews:
         review_paths = write_reviews(
-            vault_dir, args.review_dir, generated_records, dry_run=args.dry_run
+            vault_dir, args.review_dir, generated_records, dry_run=args.dry_run, model=planned_reviews
         )
 
     metadata_payload = {

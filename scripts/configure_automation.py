@@ -333,17 +333,6 @@ def main(argv=None):
         print("Log2Topic automation configuration is valid.")
         return 0
 
-    if os.name == "posix":
-        apply_linux_schedule(
-            VAULT_ROOT,
-            effective_mode,
-            args.service,
-            args.time,
-            effective_days,
-            args.run_missed,
-        )
-        apply_linux_autostart(VAULT_ROOT, args.enable_startup)
-
     existing = load_settings(args.config_path)
     if args.workspace_path is None:
         workspace_path_val = str(existing.get("workspace_path", "") or "").strip()
@@ -371,14 +360,36 @@ def main(argv=None):
         "skipped_update_version": existing.get("skipped_update_version", ""),
         "workspace_path": workspace_path_val,
     }
-    atomic_write_json(args.config_path, settings)
-    target_ws = workspace_path_val or resolve_workspace_dir(SCRIPT_DIR)
+    if workspace_path_val:
+        target_ws = workspace_path_val
+    elif args.workspace_path is not None:
+        # Resolve an explicit reset without consulting the still-active old selection.
+        # An environment override remains authoritative, as in resolve_workspace_dir.
+        override = (os.environ.get("LOG2TOPIC_WORKSPACE") or "").strip()
+        target_ws = os.path.abspath(os.path.expanduser(override)) if override else bundled_default
+    else:
+        target_ws = resolve_workspace_dir(SCRIPT_DIR)
     if workspace_path_val or args.rule_template:
-        ensure_workspace_initialized(
-            target_ws,
-            template_name=args.rule_template or None,
-            backup_root=os.path.join(resolve_workspace_state_dir(SCRIPT_DIR, target_ws), "source_id_backups"),
+        try:
+            ensure_workspace_initialized(
+                target_ws,
+                template_name=args.rule_template or None,
+                backup_root=os.path.join(resolve_workspace_state_dir(SCRIPT_DIR, target_ws), "source_id_backups"),
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Error: Workspace initialization failed: {exc}", file=sys.stderr)
+            return 1
+    if os.name == "posix":
+        apply_linux_schedule(
+            VAULT_ROOT,
+            effective_mode,
+            args.service,
+            args.time,
+            effective_days,
+            args.run_missed,
         )
+        apply_linux_autostart(VAULT_ROOT, args.enable_startup)
+    atomic_write_json(args.config_path, settings)
     print("Log2Topic automation settings were updated.")
     return 0
 

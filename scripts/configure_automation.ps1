@@ -74,6 +74,42 @@ function Save-SettingsAtomically {
     }
 }
 
+function Initialize-SelectedWorkspace {
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Template = "")
+
+    $initializer = Join-Path $PSScriptRoot "initialize_workspace.py"
+    if (-not (Test-Path -LiteralPath $initializer -PathType Leaf)) {
+        throw "Workspace initializer was not found: $initializer"
+    }
+    $candidates = @()
+    $bundled = Join-Path $vaultRoot "runtime\python\python.exe"
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        $candidates += ,@($bundled)
+    }
+    foreach ($name in @("python.exe", "py.exe")) {
+        $command = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($command) {
+            $candidate = @($command.Source)
+            if ($name -eq "py.exe") { $candidate += "-3" }
+            $candidates += ,$candidate
+        }
+    }
+    foreach ($candidate in $candidates) {
+        $executable = $candidate[0]
+        $prefix = @($candidate | Select-Object -Skip 1)
+        & $executable @prefix -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { continue }
+        $initializeArgs = @("-B", $initializer, "--workspace-path", $Path)
+        if ($Template) { $initializeArgs += @("--rule-template", $Template) }
+        & $executable @prefix @initializeArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Workspace initialization failed (exit $LASTEXITCODE): $Path"
+        }
+        return
+    }
+    throw "Log2Topic could not find a usable Python 3.10+ runtime."
+}
+
 function Set-StartupShortcut {
     param([bool]$Enabled)
 
@@ -202,9 +238,6 @@ if ($ValidateOnly) {
     return
 }
 
-Set-ScheduledUpdate
-Set-StartupShortcut -Enabled $EnableStartup.IsPresent
-
 $existingUpdateRepo = "Rubidius37/Log2Topic"
 $existingSkippedVersion = ""
 $existingWorkspacePath = ""
@@ -259,15 +292,13 @@ $settings = [ordered]@{
     skipped_update_version = $existingSkippedVersion
     workspace_path = $resolvedWorkspacePath
 }
-Save-SettingsAtomically -Settings $settings
-
 if ($resolvedWorkspacePath -or $RuleTemplate) {
-    $resolveBat = Join-Path $PSScriptRoot "resolve_python.bat"
-    if (Test-Path -LiteralPath $resolveBat -PathType Leaf) {
-        $targetWs = if ($resolvedWorkspacePath) { $resolvedWorkspacePath } else { Join-Path $vaultRoot "Workspace" }
-        $pyCode = "import os, sys; sys.path.insert(0, r'$PSScriptRoot'); from workspace_paths import ensure_workspace_initialized, resolve_workspace_state_dir; ensure_workspace_initialized(r'$targetWs', template_name=r'$RuleTemplate' or None, backup_root=os.path.join(resolve_workspace_state_dir(r'$PSScriptRoot', r'$targetWs'), 'source_id_backups'))"
-        cmd.exe /d /c "call `"$resolveBat`" && %PYTHON_CMD% -c `"$pyCode`"" | Out-Null
-    }
+    $targetWs = if ($resolvedWorkspacePath) { $resolvedWorkspacePath } else { Join-Path $vaultRoot "Workspace" }
+    Initialize-SelectedWorkspace -Path $targetWs -Template $RuleTemplate
 }
+
+Set-ScheduledUpdate
+Set-StartupShortcut -Enabled $EnableStartup.IsPresent
+Save-SettingsAtomically -Settings $settings
 
 Write-Host "Log2Topic automation settings were updated."

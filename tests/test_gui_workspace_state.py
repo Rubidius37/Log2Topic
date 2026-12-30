@@ -18,7 +18,7 @@ class GuiWorkspaceStateTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.scripts = self.root / "scripts"
         (self.scripts / ".runtime").mkdir(parents=True)
         (self.root / "Workspace").mkdir()

@@ -155,7 +155,7 @@ class InlineSyncTests(unittest.TestCase):
             self.assertTrue(all(not path.exists() for path in paths))
             self.assertEqual(list(self.vault.glob(".inline-image-*")), [])
             manifest = sync.build_image_asset_manifest("![diagram](" + data_url(SVG) + ")", str(self.vault))
-            self.assertEqual(sync.mark_cloudinary_manifest_committed(str(self.vault), manifest), 2)
+            self.assertEqual(sync.mark_cloudinary_manifest_committed(str(self.vault), manifest, CONFIG), 2)
 
     def test_rejected_inline_image_leaves_notice_and_following_body(self):
         reference = data_url(b'<svg><script>example_payload</script></svg>')
@@ -242,6 +242,17 @@ class InlineSyncTests(unittest.TestCase):
                 upload.assert_not_called()
                 self.assertEqual(sync.build_image_asset_manifest(markdown, str(self.vault)), [])
         self.assertEqual(list(notion_render.iter_markdown_image_references("`![diagram](" + reference + ")`")), [])
+
+    def test_multiline_code_example_is_not_uploaded_but_adjacent_image_is_detected(self):
+        reference = data_url(SVG)
+        markdown = "Example `start\n![fake](" + reference + ")\nend` ![real](https://example.invalid/real.png)"
+        self.assertEqual(list(notion_render.iter_markdown_image_references(markdown)),
+                         ["https://example.invalid/real.png"])
+        with patch.object(sync, "get_or_upload_cloudinary_image") as upload:
+            blocks = sync.markdown_to_notion_blocks(markdown, vault_dir=str(self.vault), cloudinary_config=CONFIG)
+            upload.assert_not_called()
+        self.assertEqual(sum(block["type"] == "image" for block in blocks), 1)
+        self.assertIn("![fake]", str(blocks))
 
     def test_intentionally_skipped_inline_images_are_reported_without_blocking_cleanup(self):
         daily = self.vault / "Daily_Logs"

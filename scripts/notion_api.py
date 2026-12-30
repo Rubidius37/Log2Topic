@@ -361,10 +361,10 @@ def build_notion_page_url(page_id):
     return f"https://www.notion.so/{page_id.replace('-', '')}"
 
 def get_database_property_names(token, database_id):
-    """Fetches the Notion database schema so optional properties can be used safely."""
+    """Fetch names and types, preserving membership checks for existing callers."""
     url = f"https://api.notion.com/v1/databases/{database_id}"
     res = notion_api_request(url, token, method="GET")
-    return set(res.get("properties", {}).keys())
+    return res.get("properties", {})
 
 def archive_notion_page(token, page_id, label):
     url = f"https://api.notion.com/v1/pages/{page_id}"

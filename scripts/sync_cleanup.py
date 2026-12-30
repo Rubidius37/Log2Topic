@@ -22,6 +22,7 @@ class OrphanCleanupPlan:
     candidates: list = field(default_factory=list)
     canonical_pages: list = field(default_factory=list)
     conflicts: list = field(default_factory=list)
+    protected_pages: list = field(default_factory=list)
     existing_page_count: int = 0
     active_sync_key_count: int = 0
 
@@ -31,9 +32,13 @@ class OrphanCleanupPlan:
 
     @property
     def candidate_ratio(self):
-        if self.existing_page_count == 0:
+        if self.managed_page_count == 0:
             return 0.0
-        return self.candidate_count / self.existing_page_count
+        return self.candidate_count / self.managed_page_count
+
+    @property
+    def managed_page_count(self):
+        return self.existing_page_count - len(self.protected_pages)
 
 
 @dataclass
@@ -124,13 +129,17 @@ def get_all_notion_sync_keys(token, database_id):
         results = res.get("results", [])
 
         for page in results:
-            page_id = page["id"]
             props = page.get("properties", {})
             sync_key_prop = props.get(NOTION_PROP_SYNC_KEY, {})
             rich_texts = sync_key_prop.get("rich_text", [])
             if rich_texts:
-                sync_key = rich_texts[0].get("text", {}).get("content", "")
-                if sync_key:
+                # A manual suffix or surrounding whitespace must not turn a
+                # different key into an active key's archiveable duplicate.
+                sync_key = "".join(
+                    part.get("plain_text") or part.get("text", {}).get("content", "")
+                    for part in rich_texts
+                )
+                if sync_key.strip():
                     pages_by_sync_key.setdefault(sync_key, []).append(page)
                     continue
             pages_without_sync_key.append(page)
@@ -153,6 +162,7 @@ def build_orphan_cleanup_plan(
 ):
     active_set = set(active_sync_keys)
     candidates = []
+    protected_pages = []
     canonical_pages = []
     conflicts = []
     state_pages = sync_state.get("pages", {}) if isinstance(sync_state, dict) else {}
@@ -160,15 +170,27 @@ def build_orphan_cleanup_plan(
         state_pages = {}
 
     for sync_key, pages in notion_pages_by_sync_key.items():
+        prefix, separator, suffix = str(sync_key).partition("::")
+        if (prefix not in {"daily", "subject", "timeline", "file"}
+                or not separator or not suffix.strip() or suffix != suffix.strip()):
+            protected_pages.extend({"page_id": notion_page_id(page), "sync_key": sync_key,
+                                    "reason": "unrecognized Sync Key; ownership is unknown"}
+                                   for page in pages)
+            continue
         if sync_key not in active_set:
-            candidates.extend(
-                {
+            known_ids = {page_id for page_id, _reason in
+                         get_state_page_id_candidates(state_pages.get(sync_key, {}))}
+            for page in pages:
+                # The production caller provides destination-bound sync state.
+                # A namespace alone cannot prove ownership of an orphan page.
+                owned = (len(known_ids) == 1
+                         and normalize_notion_page_id(notion_page_id(page)) in known_ids)
+                target = candidates if owned else protected_pages
+                target.append({
                     "page_id": notion_page_id(page),
                     "sync_key": sync_key,
-                    "reason": "orphan",
-                }
-                for page in pages
-            )
+                    "reason": "orphan" if owned else "orphan ownership not confirmed by sync state",
+                })
             continue
 
         selection = select_canonical_notion_page(
@@ -208,14 +230,14 @@ def build_orphan_cleanup_plan(
             != normalized_canonical_id
         )
 
-    candidates.extend(
+    protected_pages.extend([
         {
             "page_id": notion_page_id(page),
             "sync_key": "",
-            "reason": "missing Sync Key",
+            "reason": "missing Sync Key; ownership is unknown",
         }
         for page in pages_without_sync_key or []
-    )
+    ])
     existing_page_count = sum(
         len(pages) for pages in notion_pages_by_sync_key.values()
     ) + len(pages_without_sync_key or [])
@@ -223,6 +245,7 @@ def build_orphan_cleanup_plan(
         candidates=candidates,
         canonical_pages=canonical_pages,
         conflicts=conflicts,
+        protected_pages=protected_pages,
         existing_page_count=existing_page_count,
         active_sync_key_count=len(active_set),
     )
@@ -256,8 +279,8 @@ def assess_orphan_cleanup_safety(plan, allow_large_cleanup=False):
     ):
         return (
             False,
-            f"Cleanup would archive {plan.candidate_count}/{plan.existing_page_count} "
-            f"pages ({plan.candidate_ratio:.1%}).",
+            f"Cleanup would archive {plan.candidate_count}/{plan.managed_page_count} "
+            f"managed pages ({plan.candidate_ratio:.1%}).",
         )
 
     return True, ""
@@ -272,7 +295,9 @@ def write_orphan_cleanup_plan_report(report_path, plan, status, reason=""):
         f"- Status: {status}",
         f"- Active local Sync Keys: {plan.active_sync_key_count}",
         f"- Existing Notion pages: {plan.existing_page_count}",
+        f"- Managed pages considered for cleanup limits: {plan.managed_page_count}",
         f"- Archive candidates: {plan.candidate_count}",
+        f"- Unmanaged pages preserved: {len(plan.protected_pages)}",
         f"- Candidate ratio: {plan.candidate_ratio:.1%}",
     ]
     if reason:
@@ -295,6 +320,11 @@ def write_orphan_cleanup_plan_report(report_path, plan, status, reason=""):
             lines.append(
                 f"- `{conflict['sync_key']}`: {conflict['reason']} Candidates: {page_ids}"
             )
+    lines.extend(["", "## Unmanaged Pages Preserved", ""])
+    for page in plan.protected_pages:
+        lines.append(f"- `{page['page_id']}`: {page['reason']}")
+    if not plan.protected_pages:
+        lines.append("- None")
     lines.extend(["", "## Archive Candidates", ""])
     if not plan.candidates:
         lines.append("- None")
@@ -422,6 +452,11 @@ def run_cloudinary_cleanup_after_sync(
         cache = cloudinary_cleanup.load_cache(cache_path)
         live = cloudinary_cleanup.scan_live_images(vault_dir, roots)
         groups = cloudinary_cleanup.group_cache_entries(cache)
+        cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
+        preset = os.environ.get("CLOUDINARY_UPLOAD_PRESET", "").strip()
+        scoped_groups = cloudinary_cleanup.groups_for_cloud(groups, cloud_name, preset)
+        protected = [group for url, group in groups.items() if url not in scoped_groups]
+        groups = scoped_groups
         used, stale = cloudinary_cleanup.classify_groups(groups, live)
         stale = sorted(
             stale,
@@ -455,6 +490,7 @@ def run_cloudinary_cleanup_after_sync(
             if lifecycle_changed:
                 cloudinary_cleanup.save_cache(cache_path, cache)
                 groups = cloudinary_cleanup.group_cache_entries(cache)
+                groups = cloudinary_cleanup.groups_for_cloud(groups, cloud_name, preset)
                 used, stale = cloudinary_cleanup.classify_groups(groups, live)
                 stale = sorted(stale, key=lambda group: group["url"])
 
@@ -483,7 +519,6 @@ def run_cloudinary_cleanup_after_sync(
                 print(f"-> Eligible pending assets deferred by safety limits: {len(deferred)}")
 
         if auto_candidates:
-            cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "")
             api_key = os.environ.get("CLOUDINARY_API_KEY", "")
             api_secret = os.environ.get("CLOUDINARY_API_SECRET", "")
             credentials = (cloud_name, api_key, api_secret)
@@ -535,7 +570,7 @@ def run_cloudinary_cleanup_after_sync(
                     "--delete to remove reviewed committed assets."
                 )
 
-        cloudinary_cleanup.write_report(report_path, used, stale, live, deleted=deleted, failed=failed)
+        cloudinary_cleanup.write_report(report_path, used, stale, live, deleted=deleted, failed=failed, protected=protected)
         print(f"-> Cloudinary cleanup report written: {report_path}")
         return not failed
     except Exception as e:

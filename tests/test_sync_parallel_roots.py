@@ -1065,7 +1065,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                     sync_to_notion,
                     "upload_to_cloudinary",
                     side_effect=[
-                        "https://res.cloudinary.com/first.png",
+                        "https://res.cloudinary.com/cloud/image/upload/first.png",
                         sync_to_notion.CloudinaryUploadError("second failed"),
                     ],
                 ) as first_attempt:
@@ -1083,7 +1083,7 @@ class ParallelRootSyncTests(unittest.TestCase):
                 with patch.object(
                     sync_to_notion,
                     "upload_to_cloudinary",
-                    return_value="https://res.cloudinary.com/second.png",
+                    return_value="https://res.cloudinary.com/cloud/image/upload/second.png",
                 ) as retry:
                     blocks = sync_to_notion.markdown_to_notion_blocks(
                         markdown,
@@ -1645,13 +1645,15 @@ class ParallelRootSyncTests(unittest.TestCase):
         self.assertEqual(plan.canonical_pages[0]["page_id"], "older")
         self.assertEqual(plan.candidates[0]["page_id"], "newer")
 
+    @staticmethod
+    def owned_pages(pages):
+        return {"database_id": "database",
+                "pages": {key: {"page_id": ids[0]} for key, ids in pages.items()}}
+
     def test_orphan_cleanup_guard_blocks_empty_active_inventory(self):
+        pages = {"daily::a": ["page-a"], "subject::b::Knowledge": ["page-b"]}
         plan = build_orphan_cleanup_plan(
-            {
-                "daily::a": ["page-a"],
-                "subject::b::Knowledge": ["page-b"],
-            },
-            [],
+            pages, [], sync_state=self.owned_pages(pages),
         )
 
         allowed, reason = assess_orphan_cleanup_safety(plan)
@@ -1666,7 +1668,7 @@ class ParallelRootSyncTests(unittest.TestCase):
             for index in range(50)
         }
         active_keys = [f"daily::{index}" for index in range(40)]
-        plan = build_orphan_cleanup_plan(pages, active_keys)
+        plan = build_orphan_cleanup_plan(pages, active_keys, sync_state=self.owned_pages(pages))
 
         allowed, reason = assess_orphan_cleanup_safety(plan)
 
@@ -1677,7 +1679,7 @@ class ParallelRootSyncTests(unittest.TestCase):
     def test_orphan_cleanup_guard_blocks_high_ratio_in_small_database(self):
         pages = {f"daily::{index}": [f"page-{index}"] for index in range(6)}
         active_keys = [f"daily::{index}" for index in range(2)]
-        plan = build_orphan_cleanup_plan(pages, active_keys)
+        plan = build_orphan_cleanup_plan(pages, active_keys, sync_state=self.owned_pages(pages))
 
         allowed, reason = assess_orphan_cleanup_safety(plan)
 
@@ -1692,8 +1694,9 @@ class ParallelRootSyncTests(unittest.TestCase):
         small_plan = build_orphan_cleanup_plan(
             pages,
             [f"daily::{index}" for index in range(41)],
+            sync_state=self.owned_pages(pages),
         )
-        empty_plan = build_orphan_cleanup_plan(pages, [])
+        empty_plan = build_orphan_cleanup_plan(pages, [], sync_state=self.owned_pages(pages))
 
         self.assertTrue(assess_orphan_cleanup_safety(small_plan)[0])
         self.assertTrue(
@@ -1708,6 +1711,7 @@ class ParallelRootSyncTests(unittest.TestCase):
             {"daily::a": ["page-a"]},
             [],
             ["legacy-page"],
+            sync_state=self.owned_pages({"daily::a": ["page-a"]}),
         )
         with tempfile.TemporaryDirectory() as temp_dir:
             report_path = os.path.join(temp_dir, "cleanup-plan.md")
@@ -1815,6 +1819,7 @@ class ParallelRootSyncTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_cleanup_reports_archive_failures(self):
+        pages = {"daily::old-a": ["page-a"], "daily::old-b": ["page-b"]}
         with patch.object(
             sync_cleanup,
             "archive_notion_page",
@@ -1823,8 +1828,7 @@ class ParallelRootSyncTests(unittest.TestCase):
             result = cleanup_orphan_pages(
                 "token",
                 "database",
-                {"orphan::a": ["page-a", "page-b"]},
-                [],
+                pages, [], sync_state=self.owned_pages(pages),
             )
         self.assertEqual(result, {"archived": 1, "failed": 1})
 

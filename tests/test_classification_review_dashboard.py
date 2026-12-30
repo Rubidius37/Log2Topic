@@ -6,6 +6,8 @@ import tempfile
 import threading
 import time
 import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -36,6 +38,7 @@ from hierarchical_classifier import (  # noqa: E402
     parse_rules_from_markdown,
     source_unit_fingerprint,
 )
+from process_lock import VaultProcessLock  # noqa: E402
 
 
 RULES = """\
@@ -209,6 +212,105 @@ class ClassificationReviewDashboardTests(unittest.TestCase):
         with open(filepath, "r", encoding="utf-8") as file_obj:
             self.assertEqual(file_obj.read(), before)
 
+    def start_dashboard(self):
+        class Handler(ClassificationReviewHandler):
+            def log_message(self, *_args):
+                pass
+
+        Handler.vault_dir = self.vault_dir
+        Handler.metadata_path = self.metadata_path
+        Handler.rules_path = self.rules_path
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.csrf_token = "test-dashboard-token"
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(server.shutdown)
+
+        def request(path, payload=None, authenticated=True):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=20)
+            try:
+                headers = {"Content-Type": "application/json"}
+                if authenticated:
+                    headers["X-Log2Topic-Token"] = server.csrf_token
+                body = json.dumps(payload) if payload is not None else None
+                conn.request("POST" if body else "GET", path, body=body, headers=headers)
+                response = conn.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                conn.close()
+
+        return request
+
+    def test_dashboard_update_reclassifies_changed_source_before_allowing_edit(self):
+        source_id = "fedcba9876543210"
+        source = Path(self.write_log(
+            f"# Projects\n## Project Alpha\n<!-- research-notes-source-id: {source_id} -->\nA\n"
+        ))
+        request = self.start_dashboard()
+        status, initial = request("/api/update", {})
+        self.assertEqual(status, 200, initial)
+        _, queue = request("/api/review-items")
+        first = queue["items"][0]
+        source.write_bytes(source.read_bytes() + b"B\n")
+        changed_bytes = source.read_bytes()
+        _, queue = request("/api/review-items")
+        stale = queue["items"][0]
+        self.assertTrue(stale["metadata_stale"])
+        self.assertNotEqual(first["source_fingerprint"], stale["source_fingerprint"])
+        paths = [["Projects", "Project Alpha", "Testing"]]
+        for item in (first, stale):
+            status, conflict = request("/api/classify", {
+                "source_id": source_id, "source_fingerprint": item["source_fingerprint"],
+                "category_paths": paths,
+            })
+            self.assertEqual(status, 409, conflict)
+            self.assertTrue(conflict["metadata_stale"])
+        status, result = request("/api/update", {})
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result["regenerated"])
+        self.assertEqual(source.read_bytes(), changed_bytes)
+        _, queue = request("/api/review-items")
+        fresh = queue["items"][0]
+        self.assertFalse(fresh["metadata_stale"])
+        self.assertEqual(fresh["source_id"], source_id)
+        self.assertEqual(fresh["source_fingerprint"], stale["source_fingerprint"])
+        apply_manual_categories(source_id, paths, fresh["source_fingerprint"],
+                                self.vault_dir, self.metadata_path, self.rules_path, self.backup_dir)
+        self.assertIn("Category: Projects/Project Alpha/Testing", source.read_text(encoding="utf-8"))
+
+    def test_dashboard_update_obeys_request_and_vault_locks_and_reports_failure(self):
+        request = self.start_dashboard()
+        status, _ = request("/api/update", {}, authenticated=False)
+        self.assertEqual(status, 403)
+        with VaultProcessLock(self.vault_dir, "busy-test"):
+            status, _ = request("/api/update", {})
+            self.assertEqual(status, 409)
+        status, result = request("/api/update", {})  # no source logs
+        self.assertEqual(status, 500, result)
+        self.assertFalse(result["regenerated"])
+        self.assertNotIn("saved", result)
+        self.assertFalse(Path(self.metadata_path).exists())
+
+    def test_first_heading_manual_category_preserves_bom_and_crlf(self):
+        source_id = "1234567890abcdef"
+        original = f"\ufeff# Projects\r\n<!-- research-notes-source-id: {source_id} -->\r\nBody\r\n"
+        source = Path(self.write_log(original))
+        args = self.vault_dir, self.metadata_path, self.rules_path, self.backup_dir
+        for adding in (True, False):
+            _, units = parse_markdown_into_units(str(source), self.tree)
+            self.assertEqual(len(units), 1)
+            self.write_metadata_for_unit(str(source), source_id, units[0])
+            fingerprint = source_unit_fingerprint(units[0])
+            if adding:
+                apply_manual_categories(source_id, [["Knowledge"]], fingerprint, *args)
+                expected = original.replace("Body", "Category: Knowledge\r\nBody")
+                self.assertEqual(source.read_bytes(), expected.encode("utf-8"))
+            else:
+                remove_manual_categories(source_id, fingerprint, *args)
+                self.assertEqual(source.read_bytes(), original.encode("utf-8"))
+
     def test_unknown_category_is_rejected_without_changing_source(self):
         source_id = "aaaabbbbccccdddd"
         filepath = self.write_log(
@@ -356,8 +458,6 @@ class ClassificationReviewDashboardTests(unittest.TestCase):
         connection = None
         response = None
         try:
-            from http.server import ThreadingHTTPServer
-
             server = ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
             lifecycle.attach(server)
             server.dashboard_lifecycle = lifecycle

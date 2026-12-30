@@ -102,7 +102,9 @@ ERROR_TRANSLATIONS = {
     "Source ID 형식이 올바르지 않습니다.": "The Source ID format is invalid.",
     "원본 fingerprint가 없습니다. 화면을 새로 고치세요.": "The source fingerprint is missing. Refresh the page.",
     "Source ID가 최신 metadata에 없습니다.": "The Source ID is not present in the latest metadata.",
-    "원본 일지가 화면을 연 뒤 변경되었습니다. 새로 고친 후 다시 적용하세요.": "The source changed after this page opened. Refresh and apply again.",
+    "원본이 변경되었습니다. ‘로컬 문서 갱신’ 후 내용을 확인하고 다시 적용하세요.": "The source changed. Update local documents, review the changes and apply again.",
+    "로컬 문서 갱신에 실패했습니다.": "Could not update local documents.",
+    "로컬 문서를 갱신했습니다.": "Local documents updated.",
     "요청 크기가 올바르지 않습니다.": "The request size is invalid.",
     "JSON 요청만 허용됩니다.": "Only JSON requests are allowed.",
     "요청 본문 형식이 올바르지 않습니다.": "The request body format is invalid.",
@@ -264,9 +266,9 @@ def resolve_source_path(vault_dir, source_rel_path):
     return full_path, normalized
 
 
-def locate_source_unit(vault_dir, tree, source_id, entry):
+def locate_source_unit(vault_dir, tree, source_id, entry, *, content=None):
     filepath, source_rel_path = resolve_source_path(vault_dir, entry.get("source_path"))
-    _log_name, units = parse_markdown_into_units(filepath, tree)
+    _log_name, units = parse_markdown_into_units(filepath, tree, content=content)
 
     marker_matches = []
     for index, unit in enumerate(units):
@@ -457,6 +459,55 @@ def atomic_write_text(path, content):
     _atomic_write_text(path, content)
 
 
+def _read_edit_source(vault_dir, tree, source_id, entry, expected_fingerprint):
+    # Validate the same snapshot that will supply line indices for the edit.
+    filepath, _ = resolve_source_path(vault_dir, entry.get("source_path"))
+    with open(filesystem_path(filepath), "r", encoding="utf-8", newline="") as file_obj:
+        original = file_obj.read()
+    content = original.removeprefix("\ufeff")
+    _, source_rel_path, units, index, unit = locate_source_unit(
+        vault_dir, tree, source_id, entry, content=content
+    )
+    if (source_unit_fingerprint(unit) != expected_fingerprint
+            or entry.get("source_fingerprint") != expected_fingerprint):
+        raise ReviewError(
+            "원본이 변경되었습니다. ‘로컬 문서 갱신’ 후 내용을 확인하고 다시 적용하세요.",
+            HTTPStatus.CONFLICT,
+            {"metadata_stale": True},
+        )
+    return filepath, source_rel_path, units, index, unit, original
+
+
+def _save_source_lines(filepath, source_rel_path, original, lines, backup_dir, vault_dir):
+    newline = "\r\n" if "\r\n" in original else "\n"
+    updated = ("\ufeff" if original.startswith("\ufeff") else "") + newline.join(lines)
+    if original.endswith(("\n", "\r")):
+        updated += newline
+    if updated == original:
+        return {"changed": False, "backup_path": None, "source_path": source_rel_path}
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    backup_path = os.path.join(backup_dir, timestamp, *source_rel_path.split("/"))
+    os.makedirs(filesystem_path(os.path.dirname(backup_path)), exist_ok=True)
+    shutil.copy2(filesystem_path(filepath), filesystem_path(backup_path))
+    with open(filesystem_path(filepath), "r", encoding="utf-8", newline="") as file_obj:
+        if file_obj.read() != original:
+            raise ReviewError(
+                "원본이 변경되었습니다. ‘로컬 문서 갱신’ 후 내용을 확인하고 다시 적용하세요.",
+                HTTPStatus.CONFLICT,
+                {"metadata_stale": True},
+            )
+    atomic_write_text(filepath, updated)
+    retention = resolve_backup_retention_limit(script_dir=SCRIPT_DIR)
+    if retention > 0:
+        prune_backup_batches(backup_dir, retention)
+    return {
+        "changed": True,
+        "backup_path": normalize_rel_path(os.path.relpath(backup_path, vault_dir)),
+        "source_path": source_rel_path,
+    }
+
+
 def _update_entry_manual_heading_path(metadata, entry, metadata_path, heading_path):
     if not isinstance(entry, dict) or not metadata_path or not os.path.exists(metadata_path):
         return
@@ -493,21 +544,10 @@ def apply_manual_categories(
     if not isinstance(entry, dict):
         raise ReviewError("Source ID가 최신 metadata에 없습니다.", HTTPStatus.NOT_FOUND)
     canonical_paths = validate_category_paths(tree, raw_category_paths)
-    filepath, source_rel_path, units, unit_index, unit = locate_source_unit(
-        vault_dir, tree, source_id, entry
+    filepath, source_rel_path, units, unit_index, unit, original = _read_edit_source(
+        vault_dir, tree, source_id, entry, expected_fingerprint
     )
-    current_fingerprint = source_unit_fingerprint(unit)
-    if current_fingerprint != expected_fingerprint:
-        raise ReviewError(
-            "원본 일지가 화면을 연 뒤 변경되었습니다. 새로 고친 후 다시 적용하세요.",
-            HTTPStatus.CONFLICT,
-        )
-
-    with open(filesystem_path(filepath), "r", encoding="utf-8", newline="") as file_obj:
-        original = file_obj.read()
-    newline = "\r\n" if "\r\n" in original else "\n"
-    had_final_newline = original.endswith(("\n", "\r"))
-    lines = original.splitlines()
+    lines = original.removeprefix("\ufeff").splitlines()
     start_index = unit.start_line - 1
     end_index = units[unit_index + 1].start_line - 1 if unit_index + 1 < len(units) else len(lines)
     category_line = "Category: " + ", ".join("/".join(path) for path in canonical_paths)
@@ -539,26 +579,9 @@ def apply_manual_categories(
             insert_index += 1
         lines.insert(insert_index, category_line)
 
+    result = _save_source_lines(filepath, source_rel_path, original, lines, backup_dir, vault_dir)
     _update_entry_manual_heading_path(metadata, entry, metadata_path, unit.heading_path)
-    updated = newline.join(lines)
-    if had_final_newline:
-        updated += newline
-    if updated == original:
-        return {"changed": False, "backup_path": None, "source_path": source_rel_path}
-
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup_path = os.path.join(backup_dir, timestamp, *source_rel_path.split("/"))
-    os.makedirs(filesystem_path(os.path.dirname(backup_path)), exist_ok=True)
-    shutil.copy2(filesystem_path(filepath), filesystem_path(backup_path))
-    atomic_write_text(filepath, updated)
-    retention = resolve_backup_retention_limit(script_dir=SCRIPT_DIR)
-    if retention > 0:
-        prune_backup_batches(backup_dir, retention)
-    return {
-        "changed": True,
-        "backup_path": normalize_rel_path(os.path.relpath(backup_path, vault_dir)),
-        "source_path": source_rel_path,
-    }
+    return result
 
 
 def remove_manual_categories(
@@ -578,47 +601,19 @@ def remove_manual_categories(
     entry = metadata.get("entries", {}).get(source_id)
     if not isinstance(entry, dict):
         raise ReviewError("Source ID가 최신 metadata에 없습니다.", HTTPStatus.NOT_FOUND)
-    filepath, source_rel_path, units, unit_index, unit = locate_source_unit(
-        vault_dir, tree, source_id, entry
+    filepath, source_rel_path, units, unit_index, unit, original = _read_edit_source(
+        vault_dir, tree, source_id, entry, expected_fingerprint
     )
-    current_fingerprint = source_unit_fingerprint(unit)
-    if current_fingerprint != expected_fingerprint:
-        raise ReviewError(
-            "원본 일지가 화면을 연 뒤 변경되었습니다. 새로 고친 후 다시 적용하세요.",
-            HTTPStatus.CONFLICT,
-        )
-
-    with open(filesystem_path(filepath), "r", encoding="utf-8", newline="") as file_obj:
-        original = file_obj.read()
-    newline = "\r\n" if "\r\n" in original else "\n"
-    had_final_newline = original.endswith(("\n", "\r"))
-    lines = original.splitlines()
+    lines = original.removeprefix("\ufeff").splitlines()
     start_index = unit.start_line - 1
     end_index = units[unit_index + 1].start_line - 1 if unit_index + 1 < len(units) else len(lines)
     existing_indices = find_existing_category_lines(lines, start_index, end_index)
     for index in reversed(existing_indices):
         del lines[index]
 
+    result = _save_source_lines(filepath, source_rel_path, original, lines, backup_dir, vault_dir)
     _update_entry_manual_heading_path(metadata, entry, metadata_path, None)
-    updated = newline.join(lines)
-    if had_final_newline:
-        updated += newline
-    if updated == original:
-        return {"changed": False, "backup_path": None, "source_path": source_rel_path}
-
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup_path = os.path.join(backup_dir, timestamp, *source_rel_path.split("/"))
-    os.makedirs(filesystem_path(os.path.dirname(backup_path)), exist_ok=True)
-    shutil.copy2(filesystem_path(filepath), filesystem_path(backup_path))
-    atomic_write_text(filepath, updated)
-    retention = resolve_backup_retention_limit(script_dir=SCRIPT_DIR)
-    if retention > 0:
-        prune_backup_batches(backup_dir, retention)
-    return {
-        "changed": True,
-        "backup_path": normalize_rel_path(os.path.relpath(backup_path, vault_dir)),
-        "source_path": source_rel_path,
-    }
+    return result
 
 
 def merge_unit_into_previous(
@@ -638,21 +633,10 @@ def merge_unit_into_previous(
     entry = metadata.get("entries", {}).get(source_id)
     if not isinstance(entry, dict):
         raise ReviewError("Source ID가 최신 metadata에 없습니다.", HTTPStatus.NOT_FOUND)
-    filepath, source_rel_path, units, unit_index, unit = locate_source_unit(
-        vault_dir, tree, source_id, entry
+    filepath, source_rel_path, units, unit_index, unit, original = _read_edit_source(
+        vault_dir, tree, source_id, entry, expected_fingerprint
     )
-    current_fingerprint = source_unit_fingerprint(unit)
-    if current_fingerprint != expected_fingerprint:
-        raise ReviewError(
-            "원본 일지가 화면을 연 뒤 변경되었습니다. 새로 고친 후 다시 적용하세요.",
-            HTTPStatus.CONFLICT,
-        )
-
-    with open(filesystem_path(filepath), "r", encoding="utf-8", newline="") as file_obj:
-        original = file_obj.read()
-    newline = "\r\n" if "\r\n" in original else "\n"
-    had_final_newline = original.endswith(("\n", "\r"))
-    lines = original.splitlines()
+    lines = original.removeprefix("\ufeff").splitlines()
     start_index = unit.start_line - 1
     end_index = units[unit_index + 1].start_line - 1 if unit_index + 1 < len(units) else len(lines)
 
@@ -678,25 +662,7 @@ def merge_unit_into_previous(
             cleaned_slice.append(f"<!-- {MERGE_ABOVE_MARKER_NAME} -->")
 
     lines[start_index:end_index] = cleaned_slice
-    updated = newline.join(lines)
-    if had_final_newline:
-        updated += newline
-    if updated == original:
-        return {"changed": False, "backup_path": None, "source_path": source_rel_path}
-
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup_path = os.path.join(backup_dir, timestamp, *source_rel_path.split("/"))
-    os.makedirs(filesystem_path(os.path.dirname(backup_path)), exist_ok=True)
-    shutil.copy2(filesystem_path(filepath), filesystem_path(backup_path))
-    atomic_write_text(filepath, updated)
-    retention = resolve_backup_retention_limit(script_dir=SCRIPT_DIR)
-    if retention > 0:
-        prune_backup_batches(backup_dir, retention)
-    return {
-        "changed": True,
-        "backup_path": normalize_rel_path(os.path.relpath(backup_path, vault_dir)),
-        "source_path": source_rel_path,
-    }
+    return _save_source_lines(filepath, source_rel_path, original, lines, backup_dir, vault_dir)
 
 
 def add_classification_rule(
@@ -1016,7 +982,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
-        if path not in {"/api/classify", "/api/rules/add", "/api/session/open", "/api/session/close"}:
+        if path not in {"/api/classify", "/api/rules/add", "/api/update", "/api/session/open", "/api/session/close"}:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
@@ -1039,9 +1005,11 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                     with VaultProcessLock(
                         self.vault_dir,
                         "classification-review",
-                        command=command_text(__file__, ["dashboard-save"]),
+                        command=command_text(__file__, [path]),
                     ):
-                        if path == "/api/rules/add":
+                        if path == "/api/update":
+                            edit_result = {}
+                        elif path == "/api/rules/add":
                             edit_result = add_classification_rule(
                                 payload.get("path"),
                                 payload.get("keywords", ""),
@@ -1085,6 +1053,19 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                     ) from exc
             finally:
                 CLASSIFICATION_LOCK.release()
+            if path == "/api/update":
+                if not rebuild["ok"]:
+                    raise ReviewError(
+                        "로컬 문서 갱신에 실패했습니다.",
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"regenerated": False, "details": rebuild["output"]},
+                    )
+                self.send_json({
+                    "status": "success",
+                    "regenerated": True,
+                    "message": localize_message("로컬 문서를 갱신했습니다."),
+                })
+                return
             if not rebuild["ok"]:
                 err_msg = (
                     "분류 규칙은 저장했지만 계층형 결과 재생성에 실패했습니다."

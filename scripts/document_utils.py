@@ -73,6 +73,153 @@ def sanitize_filename(name):
     return name.strip().rstrip(".") or "Untitled"
 
 
+def is_generated_marker(line, marker):
+    return marker in {AUTO_GENERATED_SUBJECT, AUTO_GENERATED_REVIEW} and line.strip() == marker
+
+
+def preflight_generated_paths(vault_dir, root_name, desired_paths, marker):
+    """Resolve the entire batch and refuse to replace files we do not own."""
+    destinations = {
+        relative: resolve_generated_path(vault_dir, root_name, relative)
+        for relative in desired_paths
+    }
+    for relative, destination in destinations.items():
+        path = filesystem_path(destination)
+        if not os.path.exists(path):
+            parent = os.path.dirname(path)
+            while parent and not os.path.exists(parent):
+                ancestor = os.path.dirname(parent)
+                if parent == ancestor:
+                    break
+                parent = ancestor
+            if not os.path.isdir(parent):
+                raise ValueError(f"Generated destination parent is not a directory: {relative}")
+            continue
+        if not os.path.isfile(path):
+            raise ValueError(f"Generated destination already exists and is not a file: {relative}")
+        try:
+            with open(path, encoding="utf-8-sig") as source:
+                owned = is_generated_marker(source.readline(), marker)
+        except (OSError, UnicodeError) as exc:
+            raise ValueError(f"Cannot verify ownership of generated destination: {relative}") from exc
+        if not owned:
+            raise ValueError(f"Refusing to overwrite an unmanaged file: {relative}")
+    return destinations
+
+
+def _inline_code_spans(text):
+    """Yield matching, unescaped backtick runs within one paragraph."""
+    runs = list(re.finditer(r"`+", text))
+    next_by_width = {}
+    closing = {}
+    for run in reversed(runs):
+        width = len(run[0])
+        if width in next_by_width:
+            closing[run.start()] = next_by_width[width]
+        next_by_width[width] = run.end()
+    cursor = 0
+    for run in runs:
+        left = run.start()
+        if left < cursor or left not in closing:
+            continue
+        slash_start = left
+        while slash_start > 0 and text[slash_start - 1] == "\\":
+            slash_start -= 1
+        if (left - slash_start) % 2:
+            continue
+        cursor = closing[left]
+        yield left, cursor
+
+
+def transform_markdown_prose(content, transform):
+    """Rewrite links outside inline and fenced code, including in blockquotes."""
+    def inline(text):
+        if "`" not in text:
+            return transform(text)
+        parts = []
+        protected = []
+        prefix = "\ue000code"
+        while prefix in text:
+            prefix += "_"
+        start = 0
+        for left, end in _inline_code_spans(text):
+            parts.append(text[start:left])
+            parts.append(f"{prefix}{len(protected)}\ue001")
+            protected.append(text[left:end])
+            start = end
+        parts.append(text[start:])
+        rewritten = transform("".join(parts))
+        if not protected:
+            return rewritten
+        return re.sub(re.escape(prefix) + r"(\d+)\ue001",
+                      lambda match: protected[int(match[1])], rewritten)
+
+    return _map_markdown_paragraphs(content, inline)
+
+
+def markdown_image_scan_lines(content):
+    """Keep line and column positions while hiding image openers in code spans.
+
+    Line-based consumers must not split a paragraph at an image example in
+    the middle of a multiline code span. They still render the original text.
+    """
+    def mask(text):
+        if "`" not in text or "![" not in text:
+            return text
+        parts = []
+        start = 0
+        for left, end in _inline_code_spans(text):
+            parts.extend((text[start:left], text[left:end].replace("![", "?[")))
+            start = end
+        parts.append(text[start:])
+        return "".join(parts)
+
+    if "`" not in content or "![" not in content:
+        return content.splitlines()
+    return _map_markdown_paragraphs(content, mask).splitlines()
+
+
+def _map_markdown_paragraphs(content, transform):
+    """Pass each prose paragraph through transform and retain fenced blocks."""
+    result = []
+    prose = []
+    fence = None
+    fence_depth = 0
+    prose_depth = 0
+    for line in content.splitlines(keepends=True):
+        prefix = re.match(r"^(?:[ \t]*>[ \t]?)+", line)
+        depth = prefix.group(0).count(">") if prefix else 0
+        visible = (line[prefix.end():] if prefix else line).lstrip(" \t")
+        match = re.match(r"^(`{3,}|~{3,})([^\r\n]*)", visible)
+        if prose and depth != prose_depth:
+            result.append(transform("".join(prose)))
+            prose.clear()
+        prose_depth = depth
+        if fence is not None and depth < fence_depth:
+            # A blockquote ending also ends an unclosed fence inside it.
+            fence = None
+        if fence is not None:
+            result.append(line)
+            if depth == fence_depth and match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip():
+                fence = None
+            continue
+        if match and (match.group(1)[0] != "`" or "`" not in match.group(2)):
+            result.append(transform("".join(prose)))
+            prose.clear()
+            result.append(line)
+            fence = match.group(1)
+            fence_depth = depth
+        elif not visible.strip():
+            # Inline spans cannot cross a paragraph boundary.
+            result.append(transform("".join(prose)))
+            prose.clear()
+            result.append(line)
+        else:
+            prose.append(line)
+    result.append(transform("".join(prose)))
+    return "".join(result)
+
+
 def is_prefix(prefix, path):
     return len(prefix) <= len(path) and tuple(path[: len(prefix)]) == tuple(prefix)
 
@@ -255,21 +402,12 @@ def cleanup_generated_root(vault_dir, root_name, desired_paths, marker):
                 continue
             fs_full_path = filesystem_path(full_path)
             try:
-                with open(fs_full_path, "r", encoding="utf-8") as file_obj:
+                with open(fs_full_path, "r", encoding="utf-8-sig") as file_obj:
                     first_line = file_obj.readline().strip()
-                marker_kind = (
-                    "hierarchical subject"
-                    if marker == AUTO_GENERATED_SUBJECT
-                    else "hierarchical review"
-                )
-                is_managed_marker = (
-                    first_line.startswith("<!-- AUTO-GENERATED: ")
-                    and first_line.endswith(f" {marker_kind}. -->")
-                )
-                if first_line == marker or is_managed_marker:
+                if is_generated_marker(first_line, marker):
                     os.remove(fs_full_path)
                     deleted += 1
-            except OSError:
+            except (OSError, UnicodeError):
                 pass
     for dirpath, _dirnames, _filenames in os.walk(root_path, topdown=False):
         if dirpath == root_path:

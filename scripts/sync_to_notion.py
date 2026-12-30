@@ -23,6 +23,9 @@ from image_assets import (
     validate_local_image_file,
 )
 from atomic_io import StateFileError, atomic_write_json, load_json_state
+from cloudinary_cleanup import (
+    cache_entry_matches_destination, cloudinary_destination, cloud_name_from_url,
+)
 from document_utils import resolve_document_language
 from notion_api import (
     NOTION_RETRY_NON_IDEMPOTENT,
@@ -269,49 +272,25 @@ def get_or_upload_cloudinary_image(filepath, cloudinary_config, vault_dir):
 
     cache = load_cloudinary_cache(vault_dir)
     filename = os.path.basename(filepath)
-    filename_lower = filename.lower()
+    destination = cloudinary_destination(cloudinary_config)
+    cloud_name = destination["cloud_name"]
+    upload_preset = destination["upload_preset"]
+    if not cloud_name or not upload_preset:
+        raise CloudinaryUploadError("Cloudinary cloud name and upload preset are required.")
+    namespace = "destination:" + json.dumps(destination, sort_keys=True, separators=(",", ":")) + ":"
+    filename_key = namespace + "filename:" + filename.lower()
     try:
         file_sha1 = get_cached_file_sha1(filepath)
     except Exception as e:
         print(f"Warning: Failed to hash image {filepath}: {e}")
         file_sha1 = ""
-    content_key = f"sha1:{file_sha1}" if file_sha1 else ""
+    content_key = namespace + f"sha1:{file_sha1}" if file_sha1 else ""
 
     # 1. Cache hit
-    if content_key and content_key in cache:
-        cached = cache[content_key]
-        if isinstance(cached, dict):
-            return cached.get("url")
-        return cached
-
-    legacy_cached = cache.get(filename_lower)
-    if legacy_cached:
-        if isinstance(legacy_cached, dict):
-            if not file_sha1 or legacy_cached.get("sha1") == file_sha1:
-                return legacy_cached.get("url")
-        else:
-            if content_key:
-                cache[content_key] = {
-                    "url": legacy_cached,
-                    "sha1": file_sha1,
-                    "filename": filename
-                }
-                try:
-                    save_cloudinary_cache(vault_dir, cache)
-                except Exception:
-                    cache.pop(content_key, None)
-                    raise
-            return legacy_cached
+    if content_key and cache_entry_matches_destination(cache.get(content_key), destination):
+        return cache[content_key]["url"]
 
     # 2. Cache miss -> Upload to Cloudinary
-    cloud_name = cloudinary_config.get("cloud_name")
-    upload_preset = cloudinary_config.get("upload_preset")
-    if not cloud_name or not upload_preset:
-        raise CloudinaryUploadError(
-            "Cloudinary is enabled but CLOUDINARY_CLOUD_NAME or "
-            "CLOUDINARY_UPLOAD_PRESET is missing."
-        )
-
     upload_result = upload_to_cloudinary(filepath, cloud_name, upload_preset)
     if isinstance(upload_result, dict):
         uploaded_url = upload_result.get("url", "")
@@ -325,17 +304,20 @@ def get_or_upload_cloudinary_image(filepath, cloudinary_config, vault_dir):
         raise CloudinaryUploadError(
             f"Cloudinary upload returned no URL for {filename}."
         )
+    if cloud_name_from_url(uploaded_url) != cloud_name:
+        raise CloudinaryUploadError("Cloudinary upload returned a URL for an unexpected destination.")
 
     missing = object()
-    previous_filename_entry = cache.get(filename_lower, missing)
+    previous_filename_entry = cache.get(filename_key, missing)
     previous_content_entry = cache.get(content_key, missing) if content_key else missing
-    cache[filename_lower] = {
+    cache[filename_key] = {
         "url": uploaded_url,
         "sha1": file_sha1,
         "filename": filename,
         "public_id": public_id,
         "uploaded_at": uploaded_at,
         "status": CLOUDINARY_ASSET_PENDING,
+        "destination": destination,
     }
     if content_key:
         cache[content_key] = {
@@ -345,14 +327,15 @@ def get_or_upload_cloudinary_image(filepath, cloudinary_config, vault_dir):
             "public_id": public_id,
             "uploaded_at": uploaded_at,
             "status": CLOUDINARY_ASSET_PENDING,
+            "destination": destination,
         }
     try:
         save_cloudinary_cache(vault_dir, cache)
     except Exception:
         if previous_filename_entry is missing:
-            cache.pop(filename_lower, None)
+            cache.pop(filename_key, None)
         else:
-            cache[filename_lower] = previous_filename_entry
+            cache[filename_key] = previous_filename_entry
         if content_key:
             if previous_content_entry is missing:
                 cache.pop(content_key, None)
@@ -362,7 +345,7 @@ def get_or_upload_cloudinary_image(filepath, cloudinary_config, vault_dir):
     return uploaded_url
 
 
-def mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest):
+def mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest, cloudinary_config):
     sha1s = {
         record.get("sha1")
         for record in image_asset_manifest
@@ -376,7 +359,7 @@ def mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest):
     committed_at = datetime.now().astimezone().isoformat(timespec="seconds")
     changed = 0
     for key, value in cache.items():
-        if not isinstance(value, dict):
+        if not cache_entry_matches_destination(value, cloudinary_config):
             continue
         entry_sha1 = value.get("sha1", "")
         if key.startswith("sha1:"):
@@ -967,7 +950,7 @@ def create_or_update_notion_page(
         print(f"Error: Local file {filepath} not found. Skipping.")
         return None
 
-    with open(filepath, "r", encoding="utf-8") as f:
+    with open(filepath, "r", encoding="utf-8-sig") as f:
         markdown_content = f.read()
     markdown_content = strip_internal_comments(markdown_content)
     note_metadata = extract_generated_note_metadata(markdown_content)
@@ -997,8 +980,8 @@ def create_or_update_notion_page(
             page_kind=page_kind,
             category_path=category_path,
         )
-    if not has_notion_property(available_properties, NOTION_PROP_SYNC_KEY):
-        raise RuntimeError("Notion database is missing required rich_text property: Sync Key")
+    notion_render.validate_notion_schema(available_properties)
+    schema_signature = notion_render.notion_schema_signature(available_properties)
 
     content_hash = hash_sync_payload(sync_key, markdown_content, category_path=category_path)
     state_pages = sync_state.setdefault("pages", {}) if isinstance(sync_state, dict) else {}
@@ -1015,18 +998,21 @@ def create_or_update_notion_page(
         if cloudinary_config
         else NOTION_IMAGE_DELIVERY_EXTERNAL_ONLY_VERSION
     )
+    destination = cloudinary_destination(cloudinary_config) if cloudinary_config else None
     content_unchanged = state_entry.get("content_hash") == content_hash
-    if content_unchanged and cached_url:
+    schema_unchanged = schema_signature is None or state_entry.get("schema_signature") == schema_signature
+    if content_unchanged and cached_url and schema_unchanged:
         if not image_asset_manifest and not stored_asset_hash:
             state_entry["asset_hash"] = asset_hash
             stored_asset_hash = asset_hash
         image_delivery_current = (
             not image_asset_manifest
-            or stored_image_delivery_version == image_delivery_version
+            or (stored_image_delivery_version == image_delivery_version
+                and state_entry.get("image_destination") == destination)
         )
         if stored_asset_hash == asset_hash and image_delivery_current:
             if cloudinary_config:
-                mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest)
+                mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest, cloudinary_config)
             print(f"-> No content or image changes for {relative_path}. Skipping Notion update.")
             return cached_url
         if stored_asset_hash:
@@ -1112,7 +1098,7 @@ def create_or_update_notion_page(
         print(f"-> Successfully created {relative_path} (ID: {new_page_id})")
 
     if cloudinary_config:
-        mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest)
+        mark_cloudinary_manifest_committed(vault_dir, image_asset_manifest, cloudinary_config)
 
     if isinstance(sync_state, dict) and final_page_url:
         sync_state.setdefault("pages", {})[sync_key] = {
@@ -1121,6 +1107,8 @@ def create_or_update_notion_page(
             "content_hash": content_hash,
             "asset_hash": asset_hash,
             "image_delivery_version": image_delivery_version,
+            "image_destination": destination,
+            "schema_signature": schema_signature,
             "relative_path": relative_path.replace("\\", "/"),
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "unresolved_links": page_unresolved_links,
@@ -1242,9 +1230,11 @@ def _main_unlocked(vault_dir=None):
     print(f"Notion Database ID: {masked_db_id}")
     print("Reading Notion database schema...")
     available_properties = get_database_property_names(token, database_id)
-    if NOTION_PROP_SYNC_KEY not in available_properties:
-        print("Error: Notion database is missing required rich_text property: Sync Key")
-        sys.exit(1)
+    try:
+        notion_render.validate_notion_schema(available_properties)
+    except RuntimeError as exc:
+        print(f"Error: {exc}")
+        return 1
     missing_source_properties = [
         prop for prop in [NOTION_PROP_SOURCE_ID, NOTION_PROP_SOURCE_HEADING]
         if prop not in available_properties
@@ -1307,8 +1297,8 @@ def _main_unlocked(vault_dir=None):
 
     # Load Cloudinary configuration from environment variables
     cloudinary_config = None
-    cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME")
-    upload_preset = os.environ.get("CLOUDINARY_UPLOAD_PRESET")
+    cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
+    upload_preset = os.environ.get("CLOUDINARY_UPLOAD_PRESET", "").strip()
     if cloud_name and upload_preset and not cloud_name.startswith("your_") and not upload_preset.startswith("your_"):
         cloudinary_config = {
             "cloud_name": cloud_name,
@@ -1598,8 +1588,8 @@ def _main_unlocked(vault_dir=None):
                 )
                 cleanup_status = (
                     "blocked by safety guard; "
-                    f"{cleanup_plan.candidate_count}/{cleanup_plan.existing_page_count} "
-                    "pages were candidates"
+                    f"{cleanup_plan.candidate_count}/{cleanup_plan.managed_page_count} "
+                    "managed pages were candidates"
                 )
             else:
                 cleanup_counts = cleanup_orphan_pages(
@@ -1622,13 +1612,14 @@ def _main_unlocked(vault_dir=None):
                 else:
                     cleanup_result.succeeded = 1
                     cleanup_status = f"completed; archived {cleanup_counts['archived']} pages"
-                    active_set = set(active_sync_keys)
+                    archived_keys = {candidate["sync_key"] for candidate in cleanup_plan.candidates
+                                     if candidate["reason"] == "orphan"}
                     state_pages = sync_state.get("pages", {})
                     if isinstance(state_pages, dict):
                         sync_state["pages"] = {
                             key: value
                             for key, value in state_pages.items()
-                            if key in active_set
+                            if key not in archived_keys
                         }
         except Exception as e:
             print(f"Error during cleanup process: {e}")

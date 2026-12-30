@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import os
 import shutil
+import tempfile
 
 
 WORKSPACE_DIRECTORY_NAME = "Workspace"
@@ -56,21 +57,26 @@ def render_rule_template(template_name="software"):
 
 
 def ensure_workspace_initialized(workspace_dir, template_name=None, backup_root=None):
+    # Read-only path resolution remains usable as a standalone helper.
+    from atomic_io import atomic_write_text
+
+    # Validate before creating directories or touching the user's current rules.
+    template_content = render_rule_template(template_name) if template_name else None
     workspace_dir = os.path.abspath(os.path.expanduser(workspace_dir))
     os.makedirs(os.path.join(workspace_dir, "Daily_Logs"), exist_ok=True)
     os.makedirs(os.path.join(workspace_dir, "attachments"), exist_ok=True)
     rules_path = os.path.join(workspace_dir, RULES_FILENAME)
     if template_name:
-        if os.path.isfile(rules_path) and backup_root:
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            target_backup_dir = os.path.join(backup_root, "rule_templates", stamp)
-            os.makedirs(target_backup_dir, exist_ok=True)
+        if os.path.isfile(rules_path):
+            backup_root = backup_root or os.path.join(workspace_dir, "scripts", "source_id_backups")
+            template_backups = os.path.join(backup_root, "rule_templates")
+            os.makedirs(template_backups, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            target_backup_dir = tempfile.mkdtemp(prefix=stamp + "-", dir=template_backups)
             shutil.copy2(rules_path, os.path.join(target_backup_dir, RULES_FILENAME))
-        with open(rules_path, "w", encoding="utf-8", newline="\n") as file_obj:
-            file_obj.write(render_rule_template(template_name))
+        atomic_write_text(rules_path, template_content)
     elif not os.path.isfile(rules_path):
-        with open(rules_path, "w", encoding="utf-8", newline="\n") as file_obj:
-            file_obj.write(render_rule_template("software"))
+        atomic_write_text(rules_path, render_rule_template("software"))
     return workspace_dir
 
 

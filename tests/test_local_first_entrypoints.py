@@ -25,6 +25,9 @@ class LocalFirstEntrypointTests(unittest.TestCase):
             tracked = subprocess.check_output(
                 ["git", "ls-files", "Workspace/Classification_Rules.md"],
                 cwd=ROOT_DIR,
+                # Windows can drop empty variables from the native environment
+                # after patch.dict. Pass Python's complete Git settings through.
+                env=os.environ.copy(),
                 text=True,
                 encoding="utf-8",
             ).strip()
@@ -504,6 +507,7 @@ class LocalFirstEntrypointTests(unittest.TestCase):
         tracked = subprocess.check_output(
             ["git", "ls-files"],
             cwd=ROOT_DIR,
+            env=os.environ.copy(),
             text=True,
             encoding="utf-8",
         ).splitlines()

@@ -105,21 +105,9 @@ class WorkspaceStateConsumerTests(unittest.TestCase):
     def test_dashboard_shell_logs_follow_selected_workspace(self):
         self.check_dashboard_launcher("sh")
 
-    @unittest.skipUnless(os.name == "nt", "Windows PowerShell consumers")
-    def test_powershell_template_initializer_uses_workspace_backup_directory(self):
-        source = (ROOT / "scripts" / "configure_automation.ps1").read_text(encoding="utf-8-sig")
-        expression = next(line.strip() for line in source.splitlines() if line.strip().startswith('$pyCode = '))
-        code = "\n".join([
-            "$ErrorActionPreference = 'Stop'",
-            f"$PSScriptRoot = {self.ps_quote(ROOT / 'scripts')}",
-            f"$targetWs = {self.ps_quote(self.external)}",
-            "$RuleTemplate = 'simple'", expression,
-            "[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)",
-            "Write-Output $pyCode",
-        ])
-        result = self.run_powershell(code)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        executed = subprocess.run([sys.executable, "-B", "-c", result.stdout.strip()],
+    def test_initializer_cli_uses_workspace_backup_directory(self):
+        executed = subprocess.run([sys.executable, "-B", str(ROOT / "scripts/initialize_workspace.py"),
+                                   "--workspace-path", str(self.external), "--rule-template", "simple"],
                                   capture_output=True, text=True, encoding="utf-8", timeout=20)
         self.assertEqual(executed.returncode, 0, executed.stdout + executed.stderr)
         backups = list((self.external / "scripts" / "source_id_backups").rglob("Classification_Rules.md"))

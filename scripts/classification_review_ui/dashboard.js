@@ -5,11 +5,13 @@ let csrfToken = "";
 const translations = {
   en: {
     pageTitle: "Log2Topic Classification Review", heading: "Classification Review", waiting: "waiting",
-    refresh: "Refresh", reviewType: "Review type", all: "All", missingLevel1: "Missing Level 1",
+    refresh: "Reload list", updateDocuments: "Update local documents",
+    updating: "Reclassifying the latest logs and updating local documents…",
+    reviewType: "Review type", all: "All", missingLevel1: "Missing Level 1",
     parentStop: "Stopped at parent", invalidManual: "Invalid manual path", reviewQueue: "Review queue",
     reviewSearch: "Search title or source path", emptyTitle: "Nothing to review",
     emptyBody: "No classification review items match this filter.", sourceSection: "Source section",
-    sourceChanged: "Source changed", categoryPaths: "Category paths", clear: "Clear",
+    sourceChanged: "Source changed. Select “Update local documents”.", categoryPaths: "Category paths", clear: "Clear",
     resetManual: "Reset manual", mergeAbove: "Merge into previous",
     addRuleTitle: "Add classification rule", useHeading: "Use heading",
     newRulePathPlaceholder: "Level 1 / Level 2 / Level 3",
@@ -27,11 +29,13 @@ const translations = {
   },
   ko: {
     pageTitle: "Log2Topic 분류 검토", heading: "분류 검토", waiting: "검토 대기",
-    refresh: "새로 고침", reviewType: "검토 유형", all: "전체", missingLevel1: "Level 1 없음",
+    refresh: "목록 새로 고침", updateDocuments: "로컬 문서 갱신",
+    updating: "최신 일지를 다시 분류하고 로컬 문서를 갱신하고 있습니다.",
+    reviewType: "검토 유형", all: "전체", missingLevel1: "Level 1 없음",
     parentStop: "상위 분류 정지", invalidManual: "수동 경로 오류", reviewQueue: "검토 목록",
     reviewSearch: "제목 또는 원본 경로 검색", emptyTitle: "검토할 항목이 없습니다",
     emptyBody: "현재 필터에 해당하는 분류 검토 항목이 없습니다.", sourceSection: "원본 구간",
-    sourceChanged: "원본 변경 감지", categoryPaths: "분류 경로", clear: "선택 해제",
+    sourceChanged: "원본이 변경되었습니다. ‘로컬 문서 갱신’을 눌러 주세요.", categoryPaths: "분류 경로", clear: "선택 해제",
     resetManual: "수동 분류 제거", mergeAbove: "윗 구간에 합치기",
     addRuleTitle: "새 분류 규칙 추가", useHeading: "Heading 가져오기",
     newRulePathPlaceholder: "Level 1 / Level 2 / Level 3",
@@ -214,7 +218,10 @@ async function fetchJson(url, options) {
     payload = { message: t("responseError", { status: response.status }) };
   }
   if (!response.ok) {
-    throw new Error(payload.message || t("requestError", { status: response.status }));
+    const error = new Error(payload.message || t("requestError", { status: response.status }));
+    error.metadataStale = payload.metadata_stale;
+    error.details = payload.details;
+    throw error;
   }
   return payload;
 }
@@ -243,7 +250,7 @@ function closeDashboardSession() {
   }
 }
 
-async function loadData(preserveSelection = true) {
+async function loadData(preserveSelection = true, successMessage = "") {
   setBusy(true, t("loading"));
   const previousId = preserveSelection ? state.selectedSourceId : null;
   try {
@@ -261,12 +268,14 @@ async function loadData(preserveSelection = true) {
     }
     syncSelectionFromItem();
     renderAll();
-    setMessage("", "");
+    setMessage(successMessage, successMessage ? "success" : "");
+    return true;
   } catch (error) {
     state.items = [];
     state.selectedSourceId = null;
     renderAll();
     setMessage(error.message, "error");
+    return false;
   } finally {
     setBusy(false);
   }
@@ -296,6 +305,7 @@ function syncSelectionFromItem() {
 function setBusy(value, message = "") {
   state.busy = value;
   elements.refreshButton.disabled = value;
+  elements.updateButton.disabled = value;
   const item = selectedItem();
   elements.applyButton.disabled = value || !item || state.selectedPaths.size === 0 || Boolean(item.metadata_stale);
   if (elements.resetManualButton) {
@@ -467,6 +477,32 @@ function renderAll() {
   renderWorkspace();
 }
 
+async function updateLocalDocuments() {
+  if (state.busy) return;
+  setBusy(true, t("updating"));
+  try {
+    const result = await fetchJson("/api/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    await loadData(true, result.message);
+  } catch (error) {
+    const detail = typeof error.details === "string" ? error.details.trim().split("\n").pop() : "";
+    setMessage([error.message, detail].filter(Boolean).join(" "), "error");
+  } finally {
+    setBusy(false);
+  }
+}
+
+function showEditError(item, error) {
+  if (error.metadataStale) {
+    item.metadata_stale = true;
+    renderWorkspace();
+  }
+  setMessage(error.message, "error");
+}
+
 async function applyClassification() {
   const item = selectedItem();
   if (!item || !state.selectedPaths.size || state.busy) {
@@ -485,10 +521,9 @@ async function applyClassification() {
       }),
     });
     const message = result.message || t("applied");
-    await loadData(false);
-    setMessage(message, "success");
+    await loadData(false, message);
   } catch (error) {
-    setMessage(error.message, "error");
+    showEditError(item, error);
   } finally {
     setBusy(false);
   }
@@ -511,10 +546,9 @@ async function resetManualClassification() {
       }),
     });
     const message = result.message || t("applied");
-    await loadData(false);
-    setMessage(message, "success");
+    await loadData(false, message);
   } catch (error) {
-    setMessage(error.message, "error");
+    showEditError(item, error);
   } finally {
     setBusy(false);
   }
@@ -537,10 +571,9 @@ async function mergeSectionAbove() {
       }),
     });
     const message = result.message || t("applied");
-    await loadData(false);
-    setMessage(message, "success");
+    await loadData(false, message);
   } catch (error) {
-    setMessage(error.message, "error");
+    showEditError(item, error);
   } finally {
     setBusy(false);
   }
@@ -560,12 +593,11 @@ async function addNewRule() {
       body: JSON.stringify({ path: rawPath, keywords }),
     });
     const message = result.message || t("ruleAdded");
-    await loadData(true);
+    if (!await loadData(true, message)) return;
     if (Array.isArray(result.path) && selectedItem()) {
       selectCategoryPath(result.path);
       renderCategories();
     }
-    setMessage(message, "success");
   } catch (error) {
     setMessage(error.message, "error");
   } finally {
@@ -628,12 +660,13 @@ function bindEvents() {
     elements.addRuleButton.addEventListener("click", addNewRule);
   }
   elements.refreshButton.addEventListener("click", () => loadData(true));
+  elements.updateButton.addEventListener("click", updateLocalDocuments);
   elements.applyButton.addEventListener("click", applyClassification);
 }
 
 function initializeElements() {
   [
-    "reviewCount", "refreshButton", "countAll", "countMissing", "countParent",
+    "reviewCount", "refreshButton", "updateButton", "countAll", "countMissing", "countParent",
     "countInvalid", "reviewSearch", "reviewList", "emptyState", "reviewWorkspace",
     "sourceBreadcrumb", "sourceHeading", "sourceLocation", "reviewReasons",
     "sourceContent", "staleIndicator", "mergeAboveButton", "selectedCount", "resetManualButton",

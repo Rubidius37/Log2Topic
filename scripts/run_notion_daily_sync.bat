@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 > nul 2>&1
-setlocal EnableDelayedExpansion
+setlocal DisableDelayedExpansion
 
 for %%I in ("%~dp0..") do set "ROOT=%%~fI\"
 set "SCRIPT_DIR=%~dp0"
@@ -13,13 +13,17 @@ if exist "%ROOT%setup_workspace.bat" (
 
 set "NO_PAUSE="
 set "SYNC_ARGS="
-for %%A in (%*) do (
-    if /I "%%~A"=="--nopause" (
-        set "NO_PAUSE=1"
-    ) else (
-        set SYNC_ARGS=!SYNC_ARGS! "%%~A"
-    )
-)
+:parse_args
+if "%~1"=="" goto args_done
+if /I "%~1"=="--nopause" goto no_pause_arg
+set SYNC_ARGS=%SYNC_ARGS% %1
+goto next_arg
+:no_pause_arg
+set "NO_PAUSE=1"
+:next_arg
+shift
+goto parse_args
+:args_done
 
 echo ======================================================================
 echo  [Log2Topic] Fast Daily Note Sync - Optional Notion Integration

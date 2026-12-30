@@ -76,14 +76,16 @@ class CloudinaryLifecycleTests(unittest.TestCase):
                         {"cloud_name": "demo", "upload_preset": "preset"},
                         vault_dir,
                     )
-                    self.assertEqual(
-                        sync_to_notion._cloudinary_cache["sha1:abc123"]["status"],
-                        sync_to_notion.CLOUDINARY_ASSET_PENDING,
-                    )
+                    cache = sync_to_notion._cloudinary_cache
+                    self.assertEqual(len(cache), 2)
+                    self.assertTrue(any(key.endswith(":sha1:abc123") for key in cache))
+                    self.assertTrue(all(entry["status"] == sync_to_notion.CLOUDINARY_ASSET_PENDING
+                                        for entry in cache.values()))
 
                     committed = sync_to_notion.mark_cloudinary_manifest_committed(
                         vault_dir,
                         [{"status": "ok", "sha1": "abc123"}],
+                        {"cloud_name": "demo", "upload_preset": "preset"},
                     )
 
                 self.assertEqual(committed, 2)

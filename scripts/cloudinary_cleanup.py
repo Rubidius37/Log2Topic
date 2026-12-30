@@ -36,6 +36,49 @@ CLOUDINARY_ASSET_PENDING = "pending"
 CLOUDINARY_ASSET_COMMITTED = "committed"
 
 
+def cloudinary_destination(config):
+    config = config or {}
+    return {name: str(config.get(name) or "").strip()
+            for name in ("cloud_name", "upload_preset")}
+
+
+def cloud_name_from_url(url):
+    """Only trust the Cloudinary delivery host and its explicit account path."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        parts = parsed.path.split("/")
+        if (parsed.scheme != "https" or parsed.netloc != "res.cloudinary.com"
+                or len(parts) < 5 or parts[2:4] != ["image", "upload"]):
+            return ""
+        return parts[1]
+    except ValueError:
+        return ""
+
+
+def cache_entry_matches_destination(entry, config):
+    destination = cloudinary_destination(config)
+    return (isinstance(entry, dict) and bool(destination["cloud_name"])
+            and bool(destination["upload_preset"])
+            and entry.get("destination") == destination
+            and cloud_name_from_url(entry.get("url")) == destination["cloud_name"])
+
+
+def groups_for_cloud(groups, cloud_name, upload_preset):
+    """Preserve other destinations, even when a URL has multiple cache keys."""
+    scoped = {}
+    for url, group in groups.items():
+        if not cloud_name or cloud_name_from_url(url) != cloud_name:
+            continue
+        # Older cache entries only have a delivery URL. For newer entries
+        # every binding must agree before advancing counters or deleting.
+        if group["destinations"] and (
+            not upload_preset or group["destinations"] != {(cloud_name, upload_preset)}
+        ):
+            continue
+        scoped[url] = group
+    return scoped
+
+
 def load_env(filepath):
     if not os.path.exists(filepath):
         return
@@ -223,6 +266,7 @@ def group_cache_entries(cache):
         group = groups.setdefault(url, {
             "url": url,
             "keys": [],
+            "destinations": set(),
             "sha1s": set(),
             "filenames": set(),
             "public_ids": set(),
@@ -238,6 +282,10 @@ def group_cache_entries(cache):
         public_id = public_id or extract_public_id_from_url(url)
         group["statuses"].add(get_entry_status(value))
         if isinstance(value, dict):
+            if "destination" in value:
+                binding = value["destination"]
+                destination = cloudinary_destination(binding if isinstance(binding, dict) else {})
+                group["destinations"].add((destination["cloud_name"], destination["upload_preset"]))
             if value.get("uploaded_at"):
                 group["uploaded_ats"].add(value["uploaded_at"])
             if value.get("stale_since"):
@@ -384,7 +432,7 @@ def destroy_cloudinary_asset(cloud_name, api_key, api_secret, public_id, invalid
         return json.loads(response.read().decode("utf-8"))
 
 
-def write_report(report_path, used, stale, live, deleted=None, failed=None):
+def write_report(report_path, used, stale, live, deleted=None, failed=None, protected=None):
     deleted = deleted or []
     failed = failed or []
     pending_stale = [group for group in stale if is_pending_group(group)]
@@ -402,6 +450,7 @@ def write_report(report_path, used, stale, live, deleted=None, failed=None):
         f"- Committed stale assets (manual review): {len(committed_stale)}",
         f"- Deleted URLs: {len(deleted)}",
         f"- Failed deletions: {len(failed)}",
+        f"- Foreign/unknown destination URLs preserved: {len(protected or [])}",
         "",
     ]
 
@@ -420,6 +469,10 @@ def write_report(report_path, used, stale, live, deleted=None, failed=None):
             lines.append(f"- `{reference}`")
         lines.append("")
 
+    if protected:
+        lines.extend(["## Foreign or Unknown Destinations (Preserved)", ""])
+        lines.extend(f"- {group['url']}" for group in protected)
+        lines.append("")
     lines.append("## Stale Candidates")
     lines.append("")
     for group in stale:
@@ -498,6 +551,11 @@ def _main_unlocked(vault_dir=None):
         return 1
     live = scan_live_images(vault_dir, args.roots)
     groups = group_cache_entries(cache)
+    cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip()
+    preset = os.environ.get("CLOUDINARY_UPLOAD_PRESET", "").strip()
+    scoped_groups = groups_for_cloud(groups, cloud_name, preset)
+    protected = [group for url, group in groups.items() if url not in scoped_groups]
+    groups = scoped_groups
     used, stale = classify_groups(groups, live)
     stale = sorted(stale, key=lambda group: sorted(group["filenames"] or group["public_ids"] or {group["url"]}))
     if args.limit > 0:
@@ -513,7 +571,6 @@ def _main_unlocked(vault_dir=None):
     failed = []
 
     if args.delete and stale:
-        cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "")
         api_key = os.environ.get("CLOUDINARY_API_KEY", "")
         api_secret = os.environ.get("CLOUDINARY_API_SECRET", "")
         if not cloud_name or not api_key or not api_secret:
@@ -552,7 +609,7 @@ def _main_unlocked(vault_dir=None):
     elif stale:
         print("Dry-run only. Re-run with --delete to delete stale Cloudinary assets.")
 
-    write_report(report_path, used, stale, live, deleted=deleted, failed=failed)
+    write_report(report_path, used, stale, live, deleted=deleted, failed=failed, protected=protected)
     print(f"Report written: {report_path}")
     return 1 if failed else 0
 

@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 import re
 
+from document_utils import markdown_image_scan_lines, transform_markdown_prose
+
 
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)\s*$")
 FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})([^\n]*)$")
@@ -50,25 +52,19 @@ class ReviewGroup:
 
 def _image_targets(text):
     targets = []
-    fence = None
-    for line in text.splitlines():
-        visible = re.sub(r"^\s*>\s?", "", line).lstrip()
-        marker = FENCE.match(visible)
-        if marker:
-            current = marker.group(1)
-            if fence is None:
-                fence = current
-            elif current[0] == fence[0] and len(current) >= len(fence) and not marker.group(2).strip():
-                fence = None
-            continue
-        if fence is None:
-            targets.extend(match.group(1) or match.group(3) for match in IMAGE.finditer(line))
+
+    def collect(prose):
+        targets.extend(match.group(1) or match.group(3) for match in IMAGE.finditer(prose))
+        return prose
+
+    transform_markdown_prose(text, collect)
     return tuple(targets)
 
 
 def extract_review_blocks(content, source_path, source_id, start_line=1, root_title=None):
     """Parse only review content; source-unit classification is left untouched."""
     lines = content.splitlines()
+    scan_lines = markdown_image_scan_lines(content) if "`" in content and "![" in content else lines
     blocks = []
     headings = []
     root_heading = None
@@ -132,7 +128,7 @@ def extract_review_blocks(content, source_path, source_id, start_line=1, root_ti
             index += 2
             while index < len(lines) and lines[index].lstrip().startswith("|"):
                 index += 1
-        elif IMAGE.fullmatch(raw.strip()):
+        elif IMAGE.fullmatch(scan_lines[index].strip()):
             kind = "image"
             index += 1
         else:
@@ -142,7 +138,7 @@ def extract_review_blocks(content, source_path, source_id, start_line=1, root_ti
                 current = lines[index]
                 if (HEADING.match(current) or FENCE.match(current)
                         or current.lstrip().startswith(">") or LIST.match(current)
-                        or IMAGE.fullmatch(current.strip())
+                        or IMAGE.fullmatch(scan_lines[index].strip())
                         or SOURCE_ID.fullmatch(current) or CATEGORY.match(current)):
                     break
                 index += 1
