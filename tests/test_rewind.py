@@ -1,0 +1,314 @@
+"""Exercise Rewind on real classification output from temporary fictional journals."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import hierarchical_classifier as hc
+import rewind
+from process_lock import VaultProcessLock
+
+
+RULES = """| Level 1 | Level 2 | Level 3 | Level 4 | Level 5 | Keywords |
+| --- | --- | --- | --- | --- | --- |
+| Projects | Alpha | | | | |
+| | Alpha Beta | | | | |
+| | Beta | | | | automatic-tag |
+| Diary | Family | | | | |
+| Notes | Books | Fiction | | | novel-key |
+| | | History | | | past-key |
+"""
+
+
+class RewindTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.vault = self.new_workspace("Vault One")
+        self.daily = self.vault / "Daily_Logs"
+        self.state = self.vault / "scripts"
+        self.policy = self.state / ".runtime" / "rewind.json"
+        self.index = self.state / "organizer_metadata.json"
+        env = patch.dict(os.environ, LOG2TOPIC_WORKSPACE=str(self.vault))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def new_workspace(self, name):
+        vault = self.base / name
+        (vault / "Daily_Logs").mkdir(parents=True)
+        (vault / "Classification_Rules.md").write_text(RULES, encoding="utf-8")
+        return vault
+
+    def journal(self, name="2024-02-29.md", topic="Alpha", body="Sample text."):
+        path = self.daily / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(f"# Projects\n## {topic}\n{body}\n", encoding="utf-8")
+        return path
+
+    def update(self, *extra):
+        with redirect_stdout(StringIO()) as log:
+            rc = hc._main_unlocked(["--production", "--output-dir", "Subject",
+                                    "--review-dir", "Topic_Reviews", "--metadata-file",
+                                    "organizer_metadata.json", *extra], vault_dir=str(self.vault))
+        self.assertEqual(rc, 0, log.getvalue()[:800])
+
+    def cli(self, *args, code=0):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = rewind.main(args)
+        self.assertEqual(rc, code, err.getvalue())
+        if code:
+            self.assertEqual(out.getvalue(), "")
+            return err.getvalue()
+        return json.loads(out.getvalue())
+
+    def test_default_status_and_preview_do_not_initialize_or_collect(self):
+        for action in ("status", "preview"):
+            p = subprocess.run([sys.executable, "-B", str(ROOT / "log2topic.py"), "rewind", action],
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            data = json.loads(p.stdout)
+            self.assertEqual(data.get("eligible", data.get("include")), 0 if action == "preview" else [])
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.vault / "attachments").exists())
+        self.assertEqual(list(self.daily.iterdir()), [])
+
+    def test_public_cli_roundtrip_with_unicode(self):
+        self.journal("2024-03-20 기록.md")
+        self.update()
+
+        def run(*args):
+            p = subprocess.run([sys.executable, "-B", str(ROOT / "log2topic.py"), "rewind", *args],
+                               capture_output=True, encoding="utf-8", timeout=20,
+                               env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout)
+
+        self.assertTrue(run("include", "--topic", "Projects/Alpha")["enabled"])
+        self.assertEqual(run("preview"), {"eligible": 1})
+        rel = "Daily_Logs/2024-03-20 기록.md"
+        run("exclude", "--file", rel)
+        self.assertEqual(run("status")["files"], [rel])
+        self.assertEqual(run("preview", "--entries"), {"eligible": 0, "entries": []})
+
+    def test_metadata_only_distinct_dated_units_and_no_side_effects(self):
+        (self.daily / "hidden.png").write_bytes(b"fixture")
+        self.journal("2024-02-29.md", body="#### Hidden heading\nHidden text\n![](hidden.png)")
+        self.journal("folder/240228-log.md")
+        self.journal("24.02.27.md")
+        self.journal("2024-02-30.md")
+        self.journal("undated.md")
+        self.journal("9999-12-31.md")
+        self.journal("2024-03-01.md", "Beta")
+        self.update("--no-persist-source-ids")
+        self.assertEqual(self.cli("preview"), {"eligible": 0})
+        self.cli("include", "--topic", "projects/alpha")
+        self.assertFalse(self.cli("include", "--topic", "Projects/Alpha")["changed"])
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.vault.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        self.assertEqual(self.cli("preview"), {"eligible": 3})
+        data = self.cli("preview", "--entries")
+        self.assertEqual([r["date"] for r in data["entries"]],
+                         ["2024-02-27", "2024-02-28", "2024-02-29"])
+        for r in data["entries"]:
+            self.assertEqual(set(r), {"source_id", "date", "topic", "topics"})
+            self.assertEqual(r["topic"], "Projects/Alpha")
+        self.assertNotRegex(json.dumps(data), "Hidden|hidden|Daily_Logs|folder|Beta")
+        self.assertEqual(before, snapshot())
+        self.assertEqual(len(rewind.eligible_records(self.vault, self.state, today=date(2024, 2, 27))), 1)
+
+    def test_all_paths_must_be_allowed_and_each_source_counts_once(self):
+        self.journal(body="Category: Projects/Alpha, Diary/Family\nPrivate sample")
+        self.journal("2024-02-28.md", body="An automatic-tag inside the entry.")
+        self.update()
+        self.cli("include", "--topic", "Projects/Alpha")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.cli("include", "--topic", "Diary")
+        self.cli("include", "--topic", "Projects")
+        first, second = self.cli("preview", "--entries")["entries"]
+        self.assertEqual(first["topics"], ["Projects/Alpha", "Projects/Beta"])
+        self.assertEqual(second["topics"], ["Diary/Family", "Projects/Alpha"])
+        entry = json.loads(self.index.read_bytes())["entries"][second["source_id"]]
+        self.assertEqual(second["topic"], "/".join(entry["primary_category"]))
+        self.cli("exclude", "--topic", "Diary/Family")
+        self.cli("exclude", "--topic", "Projects/Beta")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.cli("remove", "--topic", "Projects/Beta")
+        self.assertEqual(self.cli("preview")["eligible"], 1)
+
+    def test_refinement_and_unresolved_entries(self):
+        (self.daily / "2024-01-01.md").write_text(
+            "# Notes\n## Books\nRead a novel-key.\n## Books\nNeeds a child.\n"
+            "# Unknown\n## Unknown\nUnsorted entry.\n", encoding="utf-8")
+        self.update()
+        self.cli("include", "--topic", "Notes/Books/Fiction")
+        entry, = self.cli("preview", "--entries")["entries"]
+        self.assertEqual(entry["topic"], "Notes/Books/Fiction")
+        self.cli("include", "--topic", "Notes")
+        self.assertEqual(self.cli("preview")["eligible"], 1)
+        self.cli("exclude", "--topic", "Notes/Books")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+
+    def test_original_heading_cannot_be_hidden_by_manual_assignment(self):
+        path = self.journal(body="Category: Diary/Family\nExample")
+        self.update()
+        self.update()
+        self.cli("include", "--topic", "Diary")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.cli("exclude", "--topic", "Projects")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.assertIn("Category: Diary/Family", path.read_text(encoding="utf-8"))
+
+    def test_exclusions_survive_disable_and_id_follows_a_rename(self):
+        path = self.journal()
+        self.journal("nested/2024-03-01 record.md", "Alpha Beta")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        self.cli("exclude", "--topic", "Projects/Alpha")
+        self.assertEqual(self.cli("preview")["eligible"], 1)
+        self.cli("remove", "--topic", "Projects/Alpha")
+        sid = self.cli("preview", "--entries")["entries"][0]["source_id"]
+        rel = "Daily_Logs/nested/2024-03-01 record.md"
+        self.cli("exclude", "--id", sid.upper())
+        self.cli("exclude", "--file", rel)
+        path.rename(self.daily / "2024-04-01.md")
+        self.update()
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.assertEqual(self.cli("disable"), {"changed": True, "enabled": False})
+        self.assertEqual(self.cli("status")["include"], [])
+        self.assertFalse(self.cli("disable")["changed"])
+        self.assertEqual(self.cli("status")["ids"], [sid])
+        self.cli("include", "--topic", "Projects")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.cli("remove", "--file", rel)
+        self.assertEqual(self.cli("preview")["eligible"], 1)
+        self.cli("remove", "--id", sid)
+        self.assertEqual(self.cli("preview")["eligible"], 2)
+
+    def test_blocked_category_renames_require_review(self):
+        self.journal()
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        self.cli("exclude", "--topic", "Projects/Alpha")
+        rules = self.vault / "Classification_Rules.md"
+        rules.write_text(RULES.replace("Alpha", "ALPHA"), encoding="utf-8")
+        self.update()
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        rules.write_text(RULES.replace("Alpha", "New"), encoding="utf-8")
+        self.journal(topic="New")
+        self.update()
+        self.cli("preview", code=1)
+        self.cli("exclude", "--topic", "Projects/New")
+        self.cli("remove", "--topic", "projects/alpha")
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+
+    def test_moved_file_and_lost_ids_cannot_silently_reappear(self):
+        path = self.journal()
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        sid = self.cli("preview", "--entries")["entries"][0]["source_id"]
+        self.cli("exclude", "--file", "Daily_Logs/" + path.name)
+        path.rename(self.daily / "2024-03-12.md")
+        self.update()
+        self.cli("preview", code=1)
+        self.cli("exclude", "--id", sid)
+        self.cli("remove", "--file", "Daily_Logs/" + path.name)
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+        self.journal("2024-03-12.md", body="<!-- research-notes-source-id: 11aa22bb -->\nChanged.")
+        self.update()
+        self.cli("preview", code=1)
+        self.cli("remove", "--id", sid)
+        self.assertEqual(self.cli("preview")["eligible"], 1)
+
+    def test_concurrent_exclusion_discards_the_result(self):
+        self.journal()
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        original = rewind._check_file
+
+        def change(*args):
+            rows = original(*args)
+            self.cli("exclude", "--topic", "Projects/Alpha")
+            return rows
+
+        with patch.object(rewind, "_check_file", side_effect=change):
+            self.cli("preview", "--entries", code=1)
+        self.assertEqual(self.cli("preview")["eligible"], 0)
+
+    def test_no_cross_workspace_settings_or_lock_command_arguments(self):
+        self.cli("include", "--topic", "Diary")
+        self.assertTrue(self.policy.is_file())
+        self.assertNotIn("Diary", Path(rewind.get_vault_lock_path(self.vault)).read_text(encoding="utf-8"))
+        with patch.dict(os.environ, LOG2TOPIC_WORKSPACE=str(self.new_workspace("Other"))):
+            self.assertEqual(self.cli("status")["include"], [])
+            self.cli("include", "--topic", "Projects")
+        self.assertEqual(self.cli("status")["include"], ["Diary"])
+        with VaultProcessLock(self.vault, "test"):
+            self.cli("disable", code=3)
+        self.assertEqual(self.cli("status")["include"], ["Diary"])
+
+    def test_changed_missing_and_redirected_sources_fail_closed(self):
+        path = self.journal()
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        original = path.read_bytes()
+        path.write_text("Hidden journal", encoding="utf-8")
+        self.cli("preview", "--entries", code=1)
+        path.unlink()
+        self.cli("preview", code=1)
+        path.write_bytes(original)
+        real_resolve = Path.resolve
+
+        def redirect(target, *args, **kwargs):
+            if target == path:
+                return self.base / "external.md"
+            return real_resolve(target, *args, **kwargs)
+
+        with patch.object(Path, "resolve", redirect):
+            self.cli("preview", code=1)
+
+    def test_policy_corruption_and_bad_targets_never_expand_scope(self):
+        self.cli("include", "--topic", "Projects")
+        before = self.policy.read_bytes()
+        for flag, bad in [("--topic", "Unknown"), ("--topic", "Projects//Alpha"),
+                          ("--file", "Daily_Logs/../hidden.md"), ("--file", "/outside.md"),
+                          ("--file", "Daily_Logs/missing.md"), ("--id", "deadbeef")]:
+            self.cli("exclude", flag, bad, code=1)
+            self.assertEqual(before, self.policy.read_bytes())
+        for damaged in ['{', '{"version":1}', '{"include":[],"include":["Projects"]}',
+                        before.decode().replace('"ids": []', '"ids": ["not-an-id"]')]:
+            self.policy.write_text(damaged, encoding="utf-8")
+            self.cli("preview", code=1)
+            self.cli("include", "--topic", "Diary", code=1)
+            self.assertEqual(self.policy.read_text(encoding="utf-8"), damaged)
+
+    def test_invalid_index_cannot_yield_partial_results(self):
+        self.cli("include", "--topic", "Projects")
+        self.cli("preview", code=1)
+        self.journal()
+        self.update()
+        data = json.loads(self.index.read_bytes())
+        original = self.index.read_text(encoding="utf-8")
+        sid = next(iter(data["entries"]))
+        for change in ({"source_path": "Daily_Logs/../secret.md"}, {"matched_categories": None},
+                       {"matched_categories": []},
+                       {"source_fingerprint": "corrupt"}, {"source_anchor": "unknown"}):
+            payload = json.loads(original)
+            payload["entries"][sid].update(change)
+            self.index.write_text(json.dumps(payload), encoding="utf-8")
+            self.cli("preview", "--entries", code=1)

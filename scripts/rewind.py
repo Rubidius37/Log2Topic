@@ -1,0 +1,289 @@
+"""Local Rewind scope. Only eligible dated units cross the boundary into future reports."""
+
+import argparse
+from collections import defaultdict
+from datetime import date
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+import hierarchical_classifier as hc
+from atomic_io import atomic_write_json
+from document_utils import is_prefix, source_date_key, validate_category_name
+from process_lock import LOCK_BUSY_EXIT_CODE, ProcessLockUnavailable, VaultProcessLock, get_vault_lock_path
+from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+STALE = "Cannot verify the local index. Run a local update and retry."
+BAD_POLICY = "Invalid Rewind policy. Check the local rewind.json file."
+ID = re.compile(r"[0-9a-f]{8,64}")
+
+
+class ScopeError(ValueError):
+    pass
+
+
+def _local(path):
+    # Refuse redirected state files, source files and intermediate directory links.
+    if path.resolve() != path:
+        raise ScopeError("Rewind cannot use redirected paths.")
+    return path
+
+
+def _topic(value):
+    parts = tuple(part.strip() for part in value.split("/"))
+    if len(parts) > hc.CATEGORY_LEVELS:
+        raise ValueError
+    for part in parts:
+        validate_category_name(part)
+    return parts
+
+
+def _key(value):
+    return tuple(hc.normalize_name(p) for p in _topic(value))
+
+
+def _file(value):
+    parts = value.replace("\\", "/").split("/")
+    if len(parts) < 2 or parts[0] != "Daily_Logs" or not parts[-1].lower().endswith(".md"):
+        raise ValueError
+    for part in parts[1:]:
+        validate_category_name(part)
+    return "/".join(parts)
+
+
+def _unique(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError
+        result[key] = value
+    return result
+
+
+def _read_policy(path):
+    empty = dict(version=1, include=[], exclude=[], files=[], ids=[])
+    try:
+        raw = _local(path).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return empty
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique)
+        if (not isinstance(data, dict) or data.keys() != empty.keys()
+                or type(data["version"]) is not int or data["version"] != 1):
+            raise ValueError
+        for key in ("include", "exclude", "files", "ids"):
+            values = data[key]
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError
+            for value in values:
+                if key == "ids":
+                    if not ID.fullmatch(value):
+                        raise ValueError
+                elif key == "files":
+                    if _file(value) != value:
+                        raise ValueError
+                elif "/".join(_topic(value)) != value:
+                    raise ValueError
+    except ValueError:
+        raise ScopeError(BAD_POLICY) from None
+    return data
+
+
+def _tree(vault):
+    tree = hc.parse_rules_from_markdown(_local(vault / "Classification_Rules.md"))
+    if tree.errors:
+        raise ScopeError("Fix classification rule errors first.")
+    return tree
+
+
+def _index(state):
+    try:
+        raw = _local(state / hc.PRODUCTION_METADATA_FILE).read_text(encoding="utf-8")
+        meta = json.loads(raw, object_pairs_hook=_unique)
+        entries = meta["entries"]
+        if (meta["schema_version"] != hc.METADATA_SCHEMA_VERSION
+                or meta["output_dir"] != hc.PRODUCTION_OUTPUT_DIR
+                or meta["review_dir"] != hc.PRODUCTION_REVIEW_DIR
+                or not isinstance(entries, dict) or len(entries) != meta["stats"]["source_units"]
+                or any(not ID.fullmatch(k) or not isinstance(v, dict) for k, v in entries.items())):
+            raise ValueError
+        return entries
+    except (FileNotFoundError, TypeError, ValueError, KeyError):
+        raise ScopeError(STALE) from None
+
+
+def _edit(args, policy, vault, state):
+    if args.action == "disable":
+        policy["include"] = []
+        return
+    if args.topic is not None:
+        parts = _topic(args.topic)
+        if args.action != "remove":
+            parts = _tree(vault).resolve_manual_path(parts)
+            if not parts:
+                raise ScopeError("Unknown topic. Use a full path from the classification rules.")
+        value = "/".join(parts)
+        for key in ("include", "exclude"):
+            policy[key] = [p for p in policy[key] if _key(p) != _key(value)]
+        if args.action != "remove":
+            policy[args.action].append(value)
+            policy[args.action].sort()
+        return
+    if args.id is not None:
+        key, value = "ids", args.id.lower()
+        if not ID.fullmatch(value) or (args.action == "exclude" and value not in _index(state)):
+            raise ScopeError("Use an existing Source ID.")
+    else:
+        key, value = "files", _file(args.file)
+        if args.action == "exclude" and not _local(vault / value).is_file():
+            raise ScopeError("Use an existing Markdown file under Daily_Logs.")
+    items = {item for item in policy[key] if os.path.normcase(item) != os.path.normcase(value)}
+    if args.action != "remove":
+        items.add(value)
+    policy[key] = sorted(items)
+
+
+def _check_file(vault, rel, records, tree, allowed):
+    """Verify the original once per file, including the heading behind a manual override."""
+    path = _local(vault / rel)
+    _, units = hc.parse_markdown_into_units(path, tree)
+    anchors = {hc.make_source_anchor(rel, u): u for u in units}
+    result = []
+    for sid, entry, day in records:
+        unit = anchors.get(entry["source_anchor"])
+        if (not unit or hc.source_unit_fingerprint(unit) != entry["source_fingerprint"]
+                or list(unit.heading_path) != entry["source_heading_path"]):
+            raise ScopeError(STALE)
+        markers = [marker for _, marker in hc.unit_source_id_markers(unit)]
+        if markers and markers != [sid]:
+            raise ScopeError(STALE)
+        current = hc.classify_unit(unit, tree, previous_entry=entry)
+        if current["needs_review"] or not current["primary_path"]:
+            if not unit.category_path and not current["primary_path"]:
+                # The classifier can infer old headings from previous generated paths.
+                # An inferred category alone cannot grant Rewind permission.
+                continue
+            raise ScopeError(STALE)
+        paths = tuple(current["paths"])
+        primary = current["primary_path"]
+        if (entry["primary_category"] != list(primary)
+                or [m["path"] for m in entry["matched_categories"]] != [list(p) for p in paths]):
+            raise ScopeError(STALE)
+        # A child refinement covers its parent. A divergent manual classification
+        # must not bypass a restriction on the actual heading.
+        origins = [p for p in (primary, unit.category_path)
+                   if p and not any(is_prefix(p, path) for path in paths)]
+        if not all(allowed(p) for p in (*paths, *origins)):
+            continue
+        owner = next((p for p in paths if is_prefix(primary, p)), primary)
+        result.append(dict(source_id=sid, date=day, topic="/".join(owner),
+                           topics=["/".join(p) for p in paths]))
+    return result
+
+
+def eligible_records(vault, state, *, today=None):
+    """Return one metadata-only record per Source ID. Never read generated Markdown."""
+    path = state / ".runtime" / "rewind.json"
+    policy = _read_policy(path)
+    if not policy["include"]:
+        return []
+    tree = _tree(vault)
+    include = [_key(t) for t in policy["include"]]
+    exclude = [_key(t) for t in policy["exclude"]]
+    # If a blocked branch was renamed, a broader inclusion could now cover it.
+    if any(not tree.resolve_manual_path(_topic(t)) for t in policy["exclude"]):
+        raise ScopeError("An excluded topic is missing. Review Rewind settings before continuing.")
+    blocked = set(policy["ids"])
+    files = {os.path.normcase(p) for p in policy["files"]}
+    index = _index(state)
+    if not blocked.issubset(index) or any(not _local(vault / f).is_file() for f in policy["files"]):
+        raise ScopeError("An excluded ID or file is missing. Review Rewind settings before continuing.")
+    through = (today or date.today()).isoformat()
+
+    def allowed(topic):
+        key = tuple(hc.normalize_name(part) for part in topic)
+        return (any(is_prefix(p, key) for p in include)
+                and not any(is_prefix(p, key) for p in exclude))
+
+    pending = defaultdict(list)
+    rows = []
+    try:
+        for sid, entry in index.items():
+            if sid in blocked or entry["needs_review"] is not False:
+                continue
+            rel = _file(entry["source_path"])
+            day = source_date_key(rel)
+            if day == "0000-00-00" or day > through or os.path.normcase(rel) in files:
+                continue
+            paths = [tuple(m["path"]) for m in entry["matched_categories"]]
+            if not paths or not all(paths):
+                raise ScopeError(STALE)
+            if all(allowed(p) for p in paths):
+                pending[rel].append((sid, entry, day))
+        for rel, records in pending.items():
+            rows.extend(_check_file(vault, rel, records, tree, allowed))
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        raise ScopeError(STALE) from None
+    if _read_policy(path) != policy:
+        raise ScopeError("Rewind settings changed. Retry the preview.")
+    return sorted(rows, key=lambda r: (r["date"], r["source_id"]))
+
+
+def _parse(argv):
+    parser = argparse.ArgumentParser(prog="log2topic.py rewind", description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("status", help="Show this workspace's local inclusion and exclusion rules.")
+    preview = sub.add_parser("preview", help="Count eligible journal units without generating a report.")
+    preview.add_argument("--entries", action="store_true", help="Also show dates, topics and Source IDs.")
+    sub.add_parser("disable", help="Clear all inclusions while retaining exclusions.")
+    for action, help_text in (("include", "Include a topic and its descendants."),
+                              ("exclude", "Exclude a topic subtree, journal file or Source ID."),
+                              ("remove", "Remove a specific rule. Parent rules still apply.")):
+        target = sub.add_parser(action, help=help_text).add_mutually_exclusive_group(required=True)
+        target.add_argument("--topic", help="Full topic path, for example Projects/Alpha.")
+        if action != "include":
+            target.add_argument("--file", help="Workspace-relative Daily_Logs/...md path.")
+            target.add_argument("--id", help="Source ID of one unit.")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = _parse(argv)
+    try:
+        vault = Path(resolve_workspace_dir(SCRIPT_DIR)).resolve()
+        state = Path(resolve_workspace_state_dir(SCRIPT_DIR, vault))
+        path = state / ".runtime" / "rewind.json"
+        if not _local(vault / "Classification_Rules.md").is_file():
+            raise ScopeError("Choose a Log2Topic workspace with classification rules.")
+        if args.action == "preview":
+            rows = eligible_records(vault, state)
+            result = dict(eligible=len(rows))
+            if args.entries:
+                result["entries"] = rows
+        elif args.action == "status":
+            result = _read_policy(path)
+        else:
+            _local(Path(get_vault_lock_path(vault)))
+            with VaultProcessLock(vault, "rewind-policy"):
+                policy = _read_policy(path)
+                before = policy.copy()
+                _edit(args, policy, vault, state)
+                changed = policy != before
+                if changed:
+                    atomic_write_json(_local(path), policy)
+                result = dict(changed=changed, enabled=bool(policy["include"]))
+    except ProcessLockUnavailable:
+        print("Workspace busy. Retry Rewind later.", file=sys.stderr)
+        return LOCK_BUSY_EXIT_CODE
+    except ScopeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except (ValueError, OSError, RuntimeError):
+        print("Cannot verify Rewind settings or target. Check the local workspace.", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=not (sys.stdout.encoding or "").lower().startswith("utf")))
+    return 0

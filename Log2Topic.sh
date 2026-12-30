@@ -5,7 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 SCRIPT_DIR="$ROOT/scripts"
 
 # The rebuild CLI initializes its selected workspace only for real writes.
-if [ "${1:-}" != "rebuild" ] && [ -f "$ROOT/setup_workspace.sh" ]; then
+if [ "${1:-}" != "rebuild" ] && [ "${1:-}" != "rewind" ] && [ -f "$ROOT/setup_workspace.sh" ]; then
     sh "$ROOT/setup_workspace.sh"
 fi
 
@@ -18,6 +18,10 @@ run_subcommand() {
             ;;
         review|dashboard)
             exec sh "$SCRIPT_DIR/run_classification_review_dashboard.sh" "$@"
+            ;;
+        rewind)
+            . "$SCRIPT_DIR/resolve_python.sh"
+            exec "$PYTHON_CMD" -u "$ROOT/log2topic.py" rewind "$@"
             ;;
         sync-daily)
             exec sh "$SCRIPT_DIR/run_notion_daily_sync.sh" --nopause "$@"
@@ -54,6 +58,7 @@ run_subcommand() {
             echo "  gui              Open the desktop controller & settings window (tkinter)"
             echo "  update           Update local Subject and Topic_Reviews documents"
             echo "  review           Open the local classification review dashboard"
+            echo "  rewind           Manage local Rewind permissions and preview eligible records"
             echo "  sync-daily       Sync recent Daily_Logs notes to Notion"
             echo "  sync-originals   Sync all original Daily_Logs notes only to Notion"
             echo "  sync             Update local documents and run full Notion sync"

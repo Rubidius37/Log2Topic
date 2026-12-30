@@ -133,6 +133,22 @@ Windows 배포본에는 전용 Python 실행 환경이 포함되어 있어 Pytho
 - **표준 Markdown**: Obsidian, VS Code와 일반 Markdown 편집기에서 사용 가능
 - **선택적 연동**: 로컬 기능은 독립적으로 유지하고 Notion과 Cloudinary는 필요할 때만 연결
 
+## Rewind 결산 범위 설정
+
+- 기본 상태에서는 결산 대상이 0건임.
+- 로컬 문서를 갱신한 뒤 결산에 포함할 주제를 선택함.
+  - 아래 예시의 주제는 현재 작업공간의 분류 경로로 바꿔 사용함.
+
+```sh
+python log2topic.py rewind include --topic "Projects/Sample Project"
+python log2topic.py rewind preview
+python log2topic.py rewind status
+```
+
+- `preview`는 결산 대상 건수만 표시함.
+  - `--entries`를 붙이면 날짜, 주제 경로, Source ID를 확인할 수 있음.
+- [사용자 안내](docs/USER_GUIDE.md#rewind-결산-범위-설정)에서 주제·파일·기록별 제외 방법과 적용 범위를 확인할 수 있음.
+
 ## 기존 도구와의 차이점
 
 | 도구 / 방식 | 주된 접근 방식 | Log2Topic과의 차이점 |

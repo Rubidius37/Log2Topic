@@ -162,6 +162,51 @@ AI 서비스의 답변에는 `# 분석 결과`, `## 가능한 원인` 같은 Mar
 
 대시보드는 기본 브라우저에서 열리지만 이 PC의 로컬 서버(`http://127.0.0.1:8000`)가 화면을 제공합니다. 일지 내용을 외부 서비스로 전송하지 않으며, 대시보드 탭을 모두 닫으면 서버도 잠시 뒤 종료됩니다. 실행 기록은 `scripts/reports/classification_review_dashboard.log`에서 확인할 수 있습니다.
 
+## Rewind 결산 범위 설정
+
+- 기본값은 비활성 상태이며 허용한 주제와 그 하위 주제만 결산에 포함함.
+- 원본 일지와 분류 규칙을 수정했으면 먼저 **로컬 문서 갱신**을 실행함.
+- 아래 명령은 프로젝트 폴더에서 실행함.
+  - 예시의 주제와 파일명, Source ID는 실제 작업공간의 값으로 바꿔 사용함.
+  - macOS와 Linux에서는 `python log2topic.py` 대신 `./Log2Topic.sh`도 사용할 수 있음.
+
+```sh
+python log2topic.py rewind status
+python log2topic.py rewind include --topic "Projects"
+python log2topic.py rewind exclude --topic "Projects/Sample Project/Testing"
+python log2topic.py rewind exclude --file "Daily_Logs/2024-01-01.md"
+python log2topic.py rewind preview
+python log2topic.py rewind preview --entries
+python log2topic.py rewind exclude --id 0123456789abcdef
+```
+
+### 적용 기준
+
+- `status`는 현재 작업공간에 저장한 규칙을 표시함.
+- `preview`는 마지막 로컬 갱신 결과를 바탕으로 대상 건수만 표시함.
+  - `--entries`는 날짜, 대표 주제, 연결된 주제 목록, Source ID를 추가로 표시함.
+  - 대상 원본을 로컬에서 대조하며 제목, 본문, 첨부파일 내용은 출력하지 않음.
+  - 날짜는 일지 파일명에서 읽으며 날짜가 없거나 잘못된 기록, 미래 기록, 미분류·검토 대기 기록은 제외함.
+- 한 구간에 여러 주제가 연결돼 있으면 모든 경로가 허용 범위에 있을 때만 한 건으로 집계함.
+  - 상위 주제에 대한 제외는 하위 주제 허용보다 우선함.
+  - 같은 경로에 다시 `include` 또는 `exclude`를 지정하면 그 경로의 이전 규칙을 교체함.
+  - 주제, 파일 경로, Source ID 중 하나라도 제외 대상이면 해당 구간 전체를 제외함.
+- 파일 경로는 작업공간의 `Daily_Logs/`부터 지정함.
+  - 파일 이동 후에도 한 구간을 계속 제외하려면 원본에 유지되는 Source ID로 지정함.
+  - 원본에 ID를 저장하지 않는 모드에서는 파일명이나 Heading 변경 시 ID가 달라질 수 있음.
+
+### 설정 변경과 보관
+
+- `remove`에 같은 선택자를 지정하면 그 규칙만 해제함.
+  - 예를 들어 `python log2topic.py rewind remove --id 0123456789abcdef`를 실행하면 해당 ID의 제외를 해제함.
+  - 제외한 주제·파일·ID를 찾을 수 없으면 미리보기가 중단됨.
+  - 이름이나 경로가 바뀌었다면 새 제외 규칙을 먼저 등록하고 이전 규칙을 해제함.
+- `python log2topic.py rewind disable`은 허용 목록을 비우고 제외 목록을 유지함.
+- 설정은 작업공간별 상태 폴더의 `.runtime/rewind.json`에 로컬로 저장함.
+  - 설정 파일에는 지정한 주제명, 파일 경로와 ID가 포함될 수 있음.
+  - Rewind 규칙은 일반 분류 및 외부 동기화 설정에 영향을 주지 않음.
+  - 미리보기는 일지와 분류 결과를 변경하지 않으며 결산 문서도 생성하지 않음.
+
 ## 자동 실행
 
 트레이의 `자동 실행 및 동기화 설정`에서 다음 항목을 선택할 수 있습니다.
