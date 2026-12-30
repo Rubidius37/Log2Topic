@@ -196,7 +196,7 @@ function Update-ClassificationJobs {
         try {
             if ($job.Process.ExitCode -eq 0) { continue }
             $message = if ($job.Review) {
-                Get-UiText "Could not open classification review. Check classification_review_dashboard.log." "분류 검토 대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요."
+                Get-UiText "Could not open dashboard. Check classification_review_dashboard.log." "대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요."
             } else {
                 Get-UiText "Local update failed. Check run logs." "로컬 문서 갱신에 실패했습니다. 실행 로그를 확인하세요."
             }
@@ -508,7 +508,7 @@ $script:notifyIcon.Visible = $true
 
 $contextMenu = New-Object Windows.Forms.ContextMenuStrip
 $localItem = $contextMenu.Items.Add((Get-UiText "Update local documents" "로컬 문서 갱신"))
-$reviewItem = $contextMenu.Items.Add((Get-UiText "Open classification review" "분류 검토 대시보드 열기"))
+$reviewItem = $contextMenu.Items.Add((Get-UiText "Open dashboard" "대시보드 열기"))
 [void]$contextMenu.Items.Add((New-Object Windows.Forms.ToolStripSeparator))
 $externalServicesItem = $contextMenu.Items.Add("외부 서비스")
 $externalServicesItem.Text = Get-UiText "External services" "외부 서비스"
@@ -533,7 +533,7 @@ $localItem.Add_Click({
     Start-InternalBatch -Filename "run_local.bat" -Arguments "--nopause"
 })
 $reviewItem.Add_Click({
-    Show-Notification -Title "Log2Topic" -Message (Get-UiText "Opening classification review." "분류 검토 대시보드를 여는 중입니다.")
+    Show-Notification -Title "Log2Topic" -Message (Get-UiText "Opening dashboard." "대시보드를 여는 중입니다.")
     Start-InternalBatch -Filename "run_classification_review_dashboard.bat" -Arguments "--nopause" -Hidden
 })
 $dailyNotionItem.Add_Click({

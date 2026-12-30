@@ -12,10 +12,13 @@ import threading
 import time
 import urllib.parse
 import webbrowser
-from datetime import datetime
+from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
+import rewind
+from rewind_stats import Period
 from atomic_io import atomic_write_json, atomic_write_text as _atomic_write_text, filesystem_path
 from hierarchical_classifier import (
     CATEGORY_LEVELS,
@@ -925,7 +928,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
             raise ReviewError("허용되지 않은 요청 출처입니다.", HTTPStatus.FORBIDDEN)
         if require_post_origin_or_token:
             token = self.headers.get("X-Log2Topic-Token", "")
-            has_valid_token = bool(token) and secrets.compare_digest(token, self.csrf_token())
+            has_valid_token = token.isascii() and secrets.compare_digest(token, self.csrf_token())
             has_valid_origin = is_local_origin(origin, allow_empty=False)
             if not (has_valid_origin or has_valid_token):
                 raise ReviewError("허용되지 않은 요청 출처입니다.", HTTPStatus.FORBIDDEN)
@@ -949,17 +952,55 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
             self.server.dashboard_lifecycle.close(connection_id)
             self.close_connection = True
 
+    def rewind_request(self, path, params, *, write=False):
+        # Resolve against this server's original workspace, even after a settings change.
+        vault = Path(self.vault_dir).resolve()
+        state = Path(self.metadata_path).absolute().parent
+        today = date.today()
+        try:
+            if path == "/api/rewind/scope":
+                if not write and not params:
+                    return rewind.dashboard_scope(vault, state)
+                if write and params.keys() == {"include", "previous"}:
+                    return rewind.save_dashboard_scope(vault, state, params["include"], params["previous"])
+            if path == "/api/rewind/stats" and not write and params.keys() <= {"period", "depth"}:
+                period = Period.parse(params.get("period", today.isoformat()[:7]))
+                depth = int(params.get("depth", "5"))
+                return rewind.dashboard_stats(vault, state, period, today=today, depth=depth)
+            if path == "/api/rewind/open" and write and params.keys() == {"year"}:
+                period = Period.parse(params["year"])
+                if len(period.months) != 12:
+                    raise ValueError
+                return rewind.stories(vault, state, period, today=today, language=resolve_ui_language())
+            raise ValueError
+        except rewind.EditionLocked as exc:
+            raise ReviewError(str(exc), HTTPStatus.FORBIDDEN, {"code": "locked"}) from None
+        except (rewind.ScopeError, OSError, RuntimeError, ProcessLockUnavailable):
+            raise ReviewError("Check Rewind settings and refresh local documents.",
+                              HTTPStatus.CONFLICT, {"code": "unavailable"}) from None
+        except (ValueError, TypeError, OverflowError):
+            raise ReviewError("Invalid Rewind request.") from None
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
             self.validate_local_request(require_post_origin_or_token=False)
-            if path in {"/", "/index.html"}:
+            if path in {"/", "/index.html", "/review"}:
                 self.send_static("index.html", "text/html; charset=utf-8")
-            elif path == "/dashboard.css":
-                self.send_static("dashboard.css", "text/css; charset=utf-8")
-            elif path == "/dashboard.js":
-                self.send_static("dashboard.js", "text/javascript; charset=utf-8")
+            elif path == "/logo.ico":
+                self.send_static(os.path.join(SCRIPT_DIR, "..", "assets", "log2topic.ico"), "image/x-icon")
+            elif path == "/rewind.mp3":
+                self.send_static("rewind.mp3", "audio/mpeg")
+            elif path in {"/dashboard.css", "/rewind.css", "/stories.css"}:
+                self.send_static(path[1:], "text/css; charset=utf-8")
+            elif path in {"/dashboard.js", "/rewind.js", "/stories.js"}:
+                self.send_static(path[1:], "text/javascript; charset=utf-8")
+            elif path in {"/api/rewind/stats", "/api/rewind/scope"}:
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                if any(len(values) != 1 for values in query.values()):
+                    raise ReviewError("Invalid Rewind query.")
+                self.send_json(self.rewind_request(path, {k: v[0] for k, v in query.items()}))
             elif path == "/api/review-items":
                 items = build_review_items(self.vault_dir, self.metadata_path, self.rules_path)
                 self.send_json({"items": items, "count": len(items)})
@@ -985,12 +1026,19 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
-        if path not in {"/api/classify", "/api/rules/add", "/api/update", "/api/session/open", "/api/session/close"}:
+        if path not in {"/api/classify", "/api/rules/add", "/api/update", "/api/session/open", "/api/session/close",
+                        "/api/rewind/open", "/api/rewind/scope"}:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
             self.validate_local_request(require_post_origin_or_token=True)
             payload = self.read_json_payload()
+            if path.startswith("/api/rewind/"):
+                token = self.headers.get("X-Log2Topic-Token", "")
+                if not token.isascii() or not secrets.compare_digest(token, self.csrf_token()):
+                    raise ReviewError("Invalid dashboard token.", HTTPStatus.FORBIDDEN)
+                self.send_json(self.rewind_request(path, payload, write=True))
+                return
             if path == "/api/session/open":
                 session_id = self.dashboard_session_id(payload)
                 self.server.dashboard_lifecycle.open(session_id)
@@ -1116,7 +1164,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
 
 
 def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description="Open the local hierarchical classification review dashboard.")
+    parser = argparse.ArgumentParser(description="Open local statistics and classification review.")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--nopause", action="store_true", help=argparse.SUPPRESS)
@@ -1153,7 +1201,7 @@ def main(argv=None):
     server.dashboard_lifecycle = lifecycle
 
     url = f"http://127.0.0.1:{args.port}"
-    print(f"Classification review dashboard: {url}")
+    print(f"Log2Topic dashboard: {url}")
     print("Close every dashboard browser tab to stop automatically.")
     print("Press Ctrl+C to stop manually.")
     if not args.no_browser:

@@ -565,7 +565,7 @@ namespace Log2TopicDesktop
             {
                 StartClassification(false);
             });
-            AddMenuItem(UiText.Get("Open classification review", "분류 검토 대시보드 열기"), delegate
+            AddMenuItem(UiText.Get("Open dashboard", "대시보드 열기"), delegate
             {
                 StartClassification(true);
             });
@@ -713,8 +713,8 @@ namespace Log2TopicDesktop
                 catch (UnauthorizedAccessException) { }
             }
             return review
-                ? UiText.Get("Could not open classification review. Check classification_review_dashboard.log.",
-                             "분류 검토 대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요.")
+                ? UiText.Get("Could not open dashboard. Check classification_review_dashboard.log.",
+                             "대시보드를 열 수 없습니다. classification_review_dashboard.log를 확인하세요.")
                 : UiText.Get("Local document update failed. Check run logs.", "로컬 문서 갱신에 실패했습니다. 실행 로그를 확인하세요.");
         }
 
@@ -725,7 +725,7 @@ namespace Log2TopicDesktop
             {
                 Process proc = LaunchBatch(root, review ? "run_classification_review_dashboard.bat" : "run_local.bat",
                                            "--nopause", review, request);
-                Notify(review ? UiText.Get("Opening classification review.", "분류 검토 대시보드를 여는 중입니다.")
+                Notify(review ? UiText.Get("Opening dashboard.", "대시보드를 여는 중입니다.")
                               : UiText.Get("Updating local documents.", "로컬 문서 갱신을 시작했습니다."));
                 proc.Exited += delegate
                 {

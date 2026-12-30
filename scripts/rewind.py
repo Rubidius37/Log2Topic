@@ -1,4 +1,4 @@
-"""Manage local Rewind permissions and preview records, statistics and stories."""
+"""Manage local Rewind permissions, view statistics and open year-end stories."""
 
 import argparse
 from collections import defaultdict
@@ -26,6 +26,10 @@ ID = re.compile(r"[0-9a-f]{8,64}")
 
 
 class ScopeError(ValueError):
+    pass
+
+
+class EditionLocked(ScopeError):
     pass
 
 
@@ -252,12 +256,97 @@ def statistics(vault, state, period, *, today=None, depth=hc.CATEGORY_LEVELS, li
         return rewind_stats.summarize(period, rows, today=today, depth=depth, limit=limit)
 
 
+def _openings(state):
+    """Persist only opening dates. Never keep excluded content in an archive."""
+    path = _local(state / ".runtime" / "rewind-opened.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+        if not isinstance(data, dict):
+            raise ValueError
+        for year, opened in data.items():
+            when = date.fromisoformat(opened)
+            if (not re.fullmatch("[0-9]{4}", year) or not 1 <= int(year) <= when.year
+                    or opened != when.isoformat() or (when.month, when.day) != (12, 31)):
+                raise ValueError
+        return data
+    except FileNotFoundError:
+        return {}
+    except (TypeError, ValueError):
+        raise ScopeError("Cannot verify Rewind opening dates.") from None
+
+
+def edition_state(state, year, *, today=None):
+    today = today or date.today()
+    opened = _openings(state)
+    release = date(max(int(year), today.year), 12, 31)
+    replay = year in opened and opened[year] <= today.isoformat()
+    return dict(year=year, status="opened" if replay else "ready" if today == release else "locked",
+                available_on=None if replay else release.isoformat(),
+                days_left=0 if replay else (release - today).days,
+                opened_years=sorted((y for y, d in opened.items() if d <= today.isoformat()), reverse=True))
+
+
+def dashboard_stats(vault, state, period, *, today, depth):
+    stats = statistics(vault, state, period, today=today, depth=depth)
+    enabled = bool(_read_policy(state / ".runtime" / "rewind.json")["include"])
+    try:
+        edition = edition_state(state, period.label[:4], today=today)
+    except (ScopeError, OSError):
+        # A broken opening history must fail closed without taking statistics offline.
+        edition = dict(year=period.label[:4], status="unavailable", opened_years=[])
+    return dict(stats=stats, enabled=enabled, today=today.isoformat(), edition=edition)
+
+
 def stories(vault, state, period, *, today=None, limit=10, language=None):
     today = today or date.today()
+    if len(period.months) != 12:
+        raise ScopeError("Use a calendar year (YYYY).")
+    edition = edition_state(state, period.label, today=today)
+    if edition["status"] == "locked":
+        raise EditionLocked(f"Rewind is sealed until {edition['available_on']}.")
     language = language or resolve_document_language()
-    # Discovery needs earlier eligible topics. Later years must never influence a replay.
-    with _verified_records(vault, state, today=min(today, period.end)) as rows:
-        return rewind_stories.select(period, rows, today=today, limit=limit, language=language)
+
+    def select():
+        # Discovery uses earlier topics. Later years must never influence a replay.
+        with _verified_records(vault, state, today=min(today, period.end)) as rows:
+            return rewind_stories.select(period, rows, today=today, limit=limit, language=language)
+
+    if edition["status"] == "opened":
+        return select()
+    _local(Path(get_vault_lock_path(vault)))
+    with VaultProcessLock(vault, "rewind-open"):
+        result = select()
+        opened = _openings(state)
+        if result["stories"] and period.label not in opened:
+            opened[period.label] = today.isoformat()
+            atomic_write_json(_local(state / ".runtime" / "rewind-opened.json"), opened)
+        return result
+
+
+def dashboard_scope(vault, state):
+    """List choices only when explicitly requested. Existing exclusions always win."""
+    policy = _read_policy(state / ".runtime" / "rewind.json")
+    blocked = [_key(t) for t in policy["exclude"]]
+    paths = sorted(_tree(vault).nodes, key=lambda p: tuple(s.casefold() for s in p))
+    return dict(include=policy["include"], choices=[
+        "/".join(p) for p in paths if not any(is_prefix(b, _key("/".join(p))) for b in blocked)
+    ])
+
+
+def save_dashboard_scope(vault, state, include, previous):
+    if not isinstance(include, list) or not all(isinstance(t, str) for t in include):
+        raise ValueError
+    _local(Path(get_vault_lock_path(vault)))
+    with VaultProcessLock(vault, "rewind-policy"):
+        path = state / ".runtime" / "rewind.json"
+        policy = _read_policy(path)
+        scope = dashboard_scope(vault, state)
+        if previous != policy["include"] or not set(include).issubset(scope["choices"]):
+            raise ScopeError("Rewind settings changed. Retry the command.")
+        policy["include"] = sorted(set(include))
+        if policy["include"] != previous:
+            atomic_write_json(_local(path), policy)
+        return dict(enabled=bool(include))
 
 
 def _parse(argv):
@@ -271,7 +360,7 @@ def _parse(argv):
     stats.add_argument("--depth", type=int, choices=range(1, hc.CATEGORY_LEVELS + 1),
                        default=hc.CATEGORY_LEVELS, help="Group paths by their first N levels.")
     stats.add_argument("--limit", type=int, help="Show only the top N topics by active days.")
-    stories = sub.add_parser("stories", help="Preview selected annual stories as local JSON.")
+    stories = sub.add_parser("stories", help="First open on December 31, then replay any day.")
     stories.add_argument("--period", required=True, metavar="YYYY", help="Calendar year.")
     stories.add_argument("--limit", type=int, choices=range(1, 11), default=10,
                          help="Maximum number of stories. Sparse years may yield fewer.")

@@ -107,7 +107,7 @@ In Obsidian, choose **Open folder as vault** and select the `Workspace/` directo
   ./Log2Topic.sh tray      # Launch system tray icon (with optional pystray/pillow) or desktop GUI
   ./Log2Topic.sh gui       # Open the desktop controller & automation settings window (tkinter)
   ./Log2Topic.sh update    # Update local Subject/ and Topic_Reviews/
-  ./Log2Topic.sh review    # Open the local classification review dashboard
+  ./Log2Topic.sh review    # Open statistics and classification review
   ./Log2Topic.sh           # Open the interactive terminal menu
   ```
 
@@ -134,7 +134,10 @@ In Obsidian, choose **Open folder as vault** and select the `Workspace/` directo
 
 ## Rewind privacy settings
 
-Rewind starts with no eligible records. After a local update, select a topic from your own classification rules.
+Choose **Open dashboard** in the tray or run `python log2topic.py dashboard`.
+The home page shows monthly, quarterly and yearly statistics. **Classification Review** opens the review queue.
+Rewind starts with no eligible records. Choose **Topic scope** to opt in to topics from your local rules.
+Select a ranked topic to filter the chart or a month to explore its days.
 
 ```sh
 python log2topic.py rewind include --topic "Projects/Sample Project"
@@ -166,7 +169,16 @@ Use `--depth` (1–5) to combine paths at a common level.
 Use `--limit` to shorten the list while keeping the full totals and shares.
 The output includes topic paths and activity dates. Keep it private.
 
-### Preview annual Rewind stories
+### Open annual Rewind stories
+
+Statistics stay available all year. An unopened edition, including one from an earlier year,
+can first be opened only on December 31 in local time. The dashboard and CLI share this rule.
+An edition with stories can then be replayed any day. Only the year and opening date are saved.
+Replays use current permissions and records. Empty results and older command previews do not count as openings.
+
+Tap the record, connect related topics, or scrub through time to reveal your stories.
+The player waits for input, then advances after the reveal. You can pause, skip or go back.
+Music and effects play locally and have separate mute buttons.
 
 ```sh
 python log2topic.py rewind stories --period 2024 --language en
@@ -178,7 +190,7 @@ or a change in the leading topic across two months. Each story includes the supp
 Use `--limit 3` for a shorter selection. A sparse year can produce fewer stories.
 
 The command checks prior eligible journals to spot newly recorded topics under the current rules.
-It prints local JSON without excerpts, file names or Source IDs. It never saves or opens an annual edition.
+It prints local JSON without excerpts, file names or Source IDs.
 Omit `--language` to use the document language.
 
 ## How It Compares

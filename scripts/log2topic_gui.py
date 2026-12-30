@@ -226,8 +226,8 @@ def run_classification(command, is_ko, notify):
             if command == "update":
                 notify(format_local_update_notification(0, read_needs_review_count(), is_ko))
             return
-        message = (tr("Could not open classification review. Check run logs.",
-                      "분류 검토 대시보드를 열 수 없습니다. 실행 로그를 확인하세요.", is_ko)
+        message = (tr("Could not open dashboard. Check run logs.",
+                      "대시보드를 열 수 없습니다. 실행 로그를 확인하세요.", is_ko)
                    if command == "review" else format_local_update_notification(rc, 0, is_ko))
         try:
             with open(path, encoding="utf-8") as result:
@@ -301,7 +301,7 @@ def run_tkinter_gui(settings_only=False):
 
     def trigger_dashboard():
         status_var.set(
-            tr("Opening classification review dashboard...", "분류 검토 대시보드를 여는 중...", is_ko)
+            tr("Opening dashboard...", "대시보드를 여는 중...", is_ko)
         )
         run_classification("review", is_ko, notify_status)
 
@@ -342,7 +342,7 @@ def run_tkinter_gui(settings_only=False):
         ).pack(side="left", fill="x", expand=True, padx=(0, 4))
         ttk.Button(
             btn_row1,
-            text=tr("Open Review Dashboard", "분류 검토 대시보드 열기", is_ko),
+            text=tr("Open Dashboard", "대시보드 열기", is_ko),
             command=trigger_dashboard,
         ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
@@ -656,7 +656,7 @@ def run_system_tray(show_settings=False):
     def on_open_review(icon, _item):
         send_desktop_notification(
             "Log2Topic",
-            tr("Opening classification review.", "분류 검토 대시보드를 여는 중입니다.", is_ko),
+            tr("Opening dashboard.", "대시보드를 여는 중입니다.", is_ko),
         )
         run_classification("review", is_ko, lambda msg: show_result(icon, msg))
 
@@ -752,7 +752,7 @@ def run_system_tray(show_settings=False):
             default=True,
         ),
         pystray.MenuItem(
-            tr("Open classification review", "분류 검토 대시보드 열기", is_ko),
+            tr("Open dashboard", "대시보드 열기", is_ko),
             on_open_review,
         ),
         pystray.Menu.SEPARATOR,

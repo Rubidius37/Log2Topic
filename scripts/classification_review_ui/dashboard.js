@@ -220,6 +220,7 @@ async function fetchJson(url, options) {
   if (!response.ok) {
     const error = new Error(payload.message || t("requestError", { status: response.status }));
     error.metadataStale = payload.metadata_stale;
+    error.code = payload.code;
     error.details = payload.details;
     throw error;
   }
@@ -679,17 +680,25 @@ function initializeElements() {
 }
 
 async function initializeApp() {
-  initializeElements();
   await initializeLocale();
-  bindEvents();
   window.addEventListener("pagehide", closeDashboardSession);
-  window.addEventListener("pageshow", () => {
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      location.reload();
+      return;
+    }
     if (!dashboardSessionStream) {
       openDashboardSession();
     }
   });
   openDashboardSession();
+  if (location.pathname !== "/review") {
+    await startRewind();
+    return;
+  }
+  document.getElementById("reviewNav").setAttribute("aria-current", "page");
+  document.getElementById("reviewPage").hidden = false;
+  initializeElements();
+  bindEvents();
   loadData(false);
 }
-
-initializeApp();

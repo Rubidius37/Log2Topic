@@ -28,7 +28,7 @@ Notion 설정은 이 과정에서 읽지 않습니다. 트레이의 `로컬 문�
 - `Workspace/attachments/`: Obsidian 첨부 이미지
 - `assets/log2topic.ico`: 트레이와 Windows 시작 바로가기에 사용하는 프로그램 아이콘
 - `scripts/hierarchical_classifier.py`: 생산용 로컬 분류기
-- `scripts/classification_review_dashboard.py`: 분류 검토 대시보드 서버
+- `scripts/classification_review_dashboard.py`에서 통계 홈과 분류 검토 화면을 제공함.
 - `scripts/classification_review_ui/`: 대시보드 화면
 - `app/Log2Topic.cs`: 전용 Windows 트레이 앱 소스
 - `scripts/log2topic_tray.ps1`: EXE가 없는 개발 환경을 위한 대체 트레이
@@ -97,7 +97,7 @@ Category: Projects/Sample Project/Testing/Functional Test/Test Case A
 Category: Methods/Data Analysis/Visualization, Projects/Sample Project/Reporting
 ```
 
-직접 입력하기보다 트레이의 `분류 검토 대시보드 열기`를 사용하는 편이 오타를 줄일 수 있습니다.
+- 트레이의 **대시보드 열기** → **분류 검토**에서 경로를 선택하면 오타를 줄일 수 있음.
 
 ## Source ID
 
@@ -140,9 +140,12 @@ Category: Methods/Data Analysis/Visualization, Projects/Sample Project/Reporting
 
 리뷰 생성 코드는 `review_model.py`에서 고유 기록·자식 관계·출력 경로를 계산하고, `review_renderer.py`에서 목차와 깊이별 본문을 예산에 맞춰 조립한 다음 모든 문서를 저장·정리합니다. `document_utils.py`는 분류기와 리뷰가 공유하는 경로·링크·이미지·날짜·자동 생성 문서 정리 함수를 담습니다. 분류기에서 기존 이름을 import하는 코드도 같은 함수를 계속 사용할 수 있습니다.
 
-## 분류 검토 대시보드
+## 통계 및 분류 검토 대시보드
 
-트레이가 호출하는 `scripts/run_classification_review_dashboard.bat`은 `scripts/organizer_metadata.json`의 모든 `needs_review` 항목을 표시합니다.
+- 트레이가 호출하는 `scripts/run_classification_review_dashboard.bat`은 로컬 통계 홈을 엶.
+  - 집계 대상은 작업공간별 상태 폴더의 `.runtime/rewind.json`에서 관리함.
+  - [연말 결산](USER_GUIDE.md#연말-결산-개봉과-다시-보기)의 첫 개봉 날짜는 `.runtime/rewind-opened.json`에 저장함.
+- **분류 검토** 탭은 `organizer_metadata.json`에서 `needs_review`로 표시된 항목을 불러옴.
 
 - Level 1이 없는 구간
 - 하위 분류를 정하지 못하고 상위 경로에서 멈춘 구간
