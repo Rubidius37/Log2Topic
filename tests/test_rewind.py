@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import hierarchical_classifier as hc
 import classification_review_dashboard as dashboard
 import rewind
+import rewind_export
 from process_lock import VaultProcessLock
 
 
@@ -103,6 +104,10 @@ class RewindTests(unittest.TestCase):
         self.assertTrue(run("include", "--topic", "Projects/Alpha")["enabled"])
         self.assertEqual(run("preview"), {"eligible": 1})
         report = run("stats", "--period", "2024-Q1", "--depth", "1", "--limit", "1")
+        alias = subprocess.check_output(
+            [sys.executable, "-B", str(ROOT / "log2topic.py"), "recap", "--period", "2024-Q1",
+             "--depth", "1", "--limit", "1"], timeout=20)
+        self.assertEqual(json.loads(alias), report)
         self.assertEqual(report["topics"][0]["topic"], "Projects")
         self.assertEqual(report["counts"], {"2024-01": 0, "2024-02": 0, "2024-03": 1})
         rel = "Daily_Logs/2024-03-20 기록.md"
@@ -186,14 +191,14 @@ class RewindTests(unittest.TestCase):
     def mark_opened(self):
         self.policy.with_name("rewind-opened.json").write_text('{"2024":"2024-12-31"}', encoding="utf-8")
 
-    def test_first_open_only_december_31_replay_rechecks_privacy(self):
+    def test_first_open_december_20_to_31_replay_rechecks_privacy(self):
         period = rewind.rewind_stats.Period.parse("2024")
         path = self.policy.with_name("rewind-opened.json")
 
         def read(day):
             return rewind.stories(self.vault, self.state, period, today=date.fromisoformat(day))
 
-        for day in ("2023-12-31", "2024-12-30", "2025-01-01", "2025-12-30"):
+        for day in ("2023-12-31", "2024-12-19", "2025-01-01", "2025-12-19"):
             with self.assertRaises(rewind.EditionLocked), patch.object(rewind, "_verified_records") as verify:
                 read(day)
             verify.assert_not_called()
@@ -215,11 +220,27 @@ class RewindTests(unittest.TestCase):
         self.assertFalse(read("2026-03-01")["stories"])
         self.assertEqual(rewind.edition_state(self.new_workspace("Other") / "scripts", "2024",
                                               today=date(2026, 1, 1))["status"], "locked")
-        for invalid in ("bad", "[]", '{"2024":null}', '{"2024":"2024-12-30"}',
+        for invalid in ("bad", "[]", '{"2024":null}', '{"2024":"2024-12-19"}',
                         '{"2024":"2023-12-31"}', '{"2024":"2024-12-31","2024":"2025-12-31"}'):
             path.write_text(invalid, encoding="utf-8")
             with self.assertRaises(rewind.ScopeError):
                 read("2026-05-01")
+
+    def test_rewind_cutoff_does_not_shorten_calendar_statistics(self):
+        for day in (19, 20, 21, 31):
+            self.journal(f"2024-12-{day}.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        period = rewind.rewind_stats.Period.parse("2024")
+        for day in range(20, 32):
+            state = rewind.edition_state(self.state, "2024", today=date(2024, 12, day))
+            self.assertEqual((state["status"], state["days_left"]), ("ready", 0))
+        for when in (date(2024, 12, 20), date(2024, 12, 31), date(2025, 1, 1)):
+            result = rewind.stories(self.vault, self.state, period, today=when)
+            self.assertEqual((result["through"], result["record_count"]), ("2024-12-20", 2))
+        self.assertEqual(rewind.statistics(self.vault, self.state, period, today=when)["record_count"], 4)
+        self.assertEqual(json.loads(self.policy.with_name("rewind-opened.json").read_text()),
+                         {"2024": "2024-12-20"})
 
     def test_dashboard_scope_preserves_exclusions_and_checks_previous_selection(self):
         self.journal()
@@ -238,6 +259,21 @@ class RewindTests(unittest.TestCase):
         result = rewind.save_dashboard_scope(self.vault, self.state, [], scope["include"])
         self.assertFalse(result["enabled"])
         self.assertEqual(dict(before, include=[]), self.cli("status"))
+
+    def test_private_export_inlines_only_the_selected_theme_and_escapes_topics(self):
+        assets = ROOT / "scripts" / "classification_review_ui"
+        item = dict(kind="streak", evidence={"days": 14}, topics=["</script><script>alert(7)</script>"])
+        result = dict(period="2024", stories=[item], topic_count=7, language="en", active_days=14, record_count=15)
+        self.assertEqual(rewind_export.theme(result), "pulse")
+        html = rewind_export.render(result, assets).decode()
+        self.assertEqual(html.count("<script>"), 1)
+        self.assertEqual(html.count("</script>"), 1)
+        self.assertEqual(html.count("data:audio/mpeg;base64,"), 1)
+        self.assertNotIn('src="http', html)
+        self.assertIn(r"\u003c/script>", html)
+        item["evidence"]["days"] = 3
+        self.assertEqual(rewind_export.theme(result), "prism")
+        self.assertEqual(rewind_export.theme(dict(result, topic_count=2)), "rewind")
 
     def test_dashboard_routes_and_opening_boundary(self):
         self.journal()
@@ -279,12 +315,13 @@ class RewindTests(unittest.TestCase):
 
         for route in ("/", "/review"):
             self.assertIn(b'id="statsPage"', request(route))
-        for asset in ("rewind.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico"):
+        for asset in ("rewind.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico",
+                      "pulse.mp3", "prism.mp3", "topic-map.js", "dashboard-kit.js", "l2t.svg"):
             self.assertTrue(request("/" + asset))
         scope, stats, opening = ("/api/rewind/" + key for key in ("scope", "stats", "open"))
         year = {"year": "2024"}
         with patch.object(dashboard, "date") as clock:
-            clock.today.return_value = date(2024, 12, 30)
+            clock.today.return_value = date(2024, 12, 19)
             self.assertFalse(request(stats)["enabled"])
             self.assertIn("Projects/Alpha", request(scope)["choices"])
             change = dict(previous=[], include=["Projects"])
@@ -304,14 +341,31 @@ class RewindTests(unittest.TestCase):
             request(opening, {"year": 2024}, 400)
             request(opening, {"year": "2024-03"}, 400)
             self.assertEqual(request(opening, year, 403)["code"], "locked")
+            play = "/api/rewind/play"
+            request(play, year, 403, token=False)
+            self.assertEqual(request(play, year, 403)["code"], "locked")
             clock.today.return_value = date(2024, 12, 31)
             self.assertEqual(request(stats)["edition"]["status"], "ready")
+            export = "/api/rewind/export"
+            request(export, year, 403)
+            request(opening, dict(year, language="invalid"), 400)
             self.assertFalse(self.policy.with_name("rewind-opened.json").exists())
             self.assertEqual(request(opening, year)["stories"][0]["kind"], "first_page")
             clock.today.return_value = date(2025, 1, 1)
             self.assertEqual(request(stats)["edition"]["opened_years"], ["2024"])
             self.assertEqual(request(stats + "?period=2024")["edition"]["status"], "opened")
             self.assertTrue(request(opening, year)["stories"])
+            request(export, year, 403, token=False)
+            page = request(export, dict(year, language="ko")).decode()
+            self.assertEqual(request(play, dict(year, language="ko")).decode(), page)
+            self.assertIn('id="ticks"', page)
+            self.assertIn('id="shelf"', page)
+            self.assertIn('class="pass"', page)
+            self.assertIn('playRewind(', page)
+            self.assertIn('lang="ko"', page)
+            self.assertIn("data:audio/mpeg;base64,", page)
+            self.assertIn("script-src 'sha256-", page)
+            self.assertNotRegex(page, "Sample text|source_id|Daily_Logs|/api/|"+server.csrf_token)
             request(opening, {"year": "2023"}, 403)
             self.policy.with_name("rewind-opened.json").write_text("{}", encoding="utf-8")
             request(opening, year, 403)

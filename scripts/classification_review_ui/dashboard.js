@@ -84,6 +84,16 @@ async function initializeLocale() {
   } catch (_error) {
     uiLanguage = "en";
   }
+  const requested = new URLSearchParams(location.search).get("lang");
+  if (requested === "en" || requested === "ko") uiLanguage = requested;
+  const language = document.getElementById("language");
+  language.textContent = uiLanguage === "ko" ? "EN" : "한글";
+  language.onclick = () => {
+    const url = new URL(location.href);
+    url.searchParams.set("lang", uiLanguage === "ko" ? "en" : "ko");
+    location.href = url;
+  };
+  document.querySelectorAll(".mast a").forEach(a => a.search = "?lang=" + uiLanguage);
   applyStaticTranslations();
 }
 

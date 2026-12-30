@@ -250,6 +250,14 @@ def select(period, rows, *, today, limit=10, language="ko"):
     if not current:
         return result
 
+    # Reuse the distinct dates and the exact ranking used by the dashboard.
+    # Only the top four names leave the aggregation boundary for the book spines.
+    result["calendar_days"] = sorted(daily)
+    result["leaders"] = [
+        {key: item[key] for key in ("topic", "active_days", "record_count")}
+        for item in stats["topics"][:4]
+    ]
+
     by_topic = defaultdict(set)
     for day, topics in daily.items():
         for topic in topics:

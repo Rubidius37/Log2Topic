@@ -2,7 +2,11 @@
 
 PYTHON_CMD=""
 SCRIPT_DIR_RESOLVE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-LOG2TOPIC_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR_RESOLVE/.." && pwd)"
+if [ -f "$SCRIPT_DIR_RESOLVE/scripts/resolve_python.sh" ]; then
+    LOG2TOPIC_ROOT="$SCRIPT_DIR_RESOLVE"
+else
+    LOG2TOPIC_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR_RESOLVE/.." && pwd)"
+fi
 
 for candidate in \
     "$LOG2TOPIC_ROOT/runtime/python/bin/python3" \

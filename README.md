@@ -134,10 +134,10 @@ In Obsidian, choose **Open folder as vault** and select the `Workspace/` directo
 
 ## Rewind privacy settings
 
-Choose **Open dashboard** in the tray or run `python log2topic.py dashboard`.
+Choose **Open dashboard** in the tray or run `python log2topic.py dashboard`. From the application folder you can use `.\l2t.bat dashboard` on Windows or `sh ./l2t.sh dashboard` on Linux. `view` is an alias for `dashboard` and `recap --period 2024` is shorthand for `rewind stats --period 2024`. Use `--port 0` to choose an available port.
 The home page shows monthly, quarterly and yearly statistics. **Classification Review** opens the review queue.
 Rewind starts with no eligible records. Choose **Topic scope** to opt in to topics from your local rules.
-Select a ranked topic to filter the chart or a month to explore its days.
+Use Heatmap, Cards or List. Tile area uses primary records, so a record contributes once. Switch to active days to count each topic separately. Select a topic to filter the chart or a month to explore its days.
 
 ```sh
 python log2topic.py rewind include --topic "Projects/Sample Project"
@@ -172,13 +172,16 @@ The output includes topic paths and activity dates. Keep it private.
 ### Open annual Rewind stories
 
 Statistics stay available all year. An unopened edition, including one from an earlier year,
-can first be opened only on December 31 in local time. The dashboard and CLI share this rule.
+can first be opened from December 20 through 31 in local time. Stories include records through December 20. Annual statistics include December 31. The dashboard and CLI share this rule.
 An edition with stories can then be replayed any day. Only the year and opening date are saved.
 Replays use current permissions and records. Empty results and older command previews do not count as openings.
 
-Tap the record, connect related topics, or scrub through time to reveal your stories.
-The player waits for input, then advances after the reveal. You can pause, skip or go back.
-Music and effects play locally and have separate mute buttons.
+Tap the active-day count to see monthly totals. Pull a book from the top four topics to see its record count.
+Flip your streak pass, reveal the first page, or connect a pair of topics. The same scenes fit phones and desktops.
+The player waits at each result until you choose Next. Go back or turn on Auto for hands-free playback.
+Music is selected locally from your recording patterns. Music and effects have separate mute buttons.
+Use the download arrow to save a private, self-contained HTML replay including topic names and music.
+Later changes to exclusions or records cannot modify downloaded copies.
 
 ```sh
 python log2topic.py rewind stories --period 2024 --language en

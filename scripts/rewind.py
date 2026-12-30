@@ -266,7 +266,7 @@ def _openings(state):
         for year, opened in data.items():
             when = date.fromisoformat(opened)
             if (not re.fullmatch("[0-9]{4}", year) or not 1 <= int(year) <= when.year
-                    or opened != when.isoformat() or (when.month, when.day) != (12, 31)):
+                    or opened != when.isoformat() or when.month != 12 or when.day < 20):
                 raise ValueError
         return data
     except FileNotFoundError:
@@ -278,11 +278,12 @@ def _openings(state):
 def edition_state(state, year, *, today=None):
     today = today or date.today()
     opened = _openings(state)
-    release = date(max(int(year), today.year), 12, 31)
+    release = date(max(int(year), today.year), 12, 20)
     replay = year in opened and opened[year] <= today.isoformat()
-    return dict(year=year, status="opened" if replay else "ready" if today == release else "locked",
+    return dict(year=year, status="opened" if replay else "ready" if today >= release else "locked",
                 available_on=None if replay else release.isoformat(),
-                days_left=0 if replay else (release - today).days,
+                through=f"{year}-12-20",
+                days_left=0 if replay else max(0, (release - today).days),
                 opened_years=sorted((y for y, d in opened.items() if d <= today.isoformat()), reverse=True))
 
 
@@ -308,8 +309,9 @@ def stories(vault, state, period, *, today=None, limit=10, language=None):
 
     def select():
         # Discovery uses earlier topics. Later years must never influence a replay.
-        with _verified_records(vault, state, today=min(today, period.end)) as rows:
-            return rewind_stories.select(period, rows, today=today, limit=limit, language=language)
+        cutoff = date(int(period.label), 12, 20)
+        with _verified_records(vault, state, today=cutoff) as rows:
+            return rewind_stories.select(period, rows, today=cutoff, limit=limit, language=language)
 
     if edition["status"] == "opened":
         return select()
@@ -360,7 +362,7 @@ def _parse(argv):
     stats.add_argument("--depth", type=int, choices=range(1, hc.CATEGORY_LEVELS + 1),
                        default=hc.CATEGORY_LEVELS, help="Group paths by their first N levels.")
     stats.add_argument("--limit", type=int, help="Show only the top N topics by active days.")
-    stories = sub.add_parser("stories", help="First open on December 31, then replay any day.")
+    stories = sub.add_parser("stories", help="First open December 20–31. Stories cover January 1 through December 20.")
     stories.add_argument("--period", required=True, metavar="YYYY", help="Calendar year.")
     stories.add_argument("--limit", type=int, choices=range(1, 11), default=10,
                          help="Maximum number of stories. Sparse years may yield fewer.")

@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import rewind
+import rewind_export
 from rewind_stats import Period
 from atomic_io import atomic_write_json, atomic_write_text as _atomic_write_text, filesystem_path
 from hierarchical_classifier import (
@@ -967,11 +968,21 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 period = Period.parse(params.get("period", today.isoformat()[:7]))
                 depth = int(params.get("depth", "5"))
                 return rewind.dashboard_stats(vault, state, period, today=today, depth=depth)
-            if path == "/api/rewind/open" and write and params.keys() == {"year"}:
+            if (path in {"/api/rewind/open", "/api/rewind/play", "/api/rewind/export"} and write
+                    and params.keys() in ({"year"}, {"year", "language"})):
                 period = Period.parse(params["year"])
                 if len(period.months) != 12:
                     raise ValueError
-                return rewind.stories(vault, state, period, today=today, language=resolve_ui_language())
+                language = params.get("language", resolve_ui_language())
+                if language not in ("en", "ko"):
+                    raise ValueError
+                if (path == "/api/rewind/export"
+                        and rewind.edition_state(state, period.label, today=today)["status"] != "opened"):
+                    raise rewind.EditionLocked("Open this edition before exporting.")
+                result = rewind.stories(vault, state, period, today=today, language=language)
+                if path == "/api/rewind/export" and not result["stories"]:
+                    raise rewind.ScopeError("No stories available.")
+                return dict(result, theme=rewind_export.theme(result), language=language)
             raise ValueError
         except rewind.EditionLocked as exc:
             raise ReviewError(str(exc), HTTPStatus.FORBIDDEN, {"code": "locked"}) from None
@@ -988,13 +999,15 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
             self.validate_local_request(require_post_origin_or_token=False)
             if path in {"/", "/index.html", "/review"}:
                 self.send_static("index.html", "text/html; charset=utf-8")
+            elif path == "/l2t.svg":
+                self.send_static("l2t.svg", "image/svg+xml")
             elif path == "/logo.ico":
                 self.send_static(os.path.join(SCRIPT_DIR, "..", "assets", "log2topic.ico"), "image/x-icon")
-            elif path == "/rewind.mp3":
-                self.send_static("rewind.mp3", "audio/mpeg")
+            elif path in {"/rewind.mp3", "/prism.mp3", "/pulse.mp3"}:
+                self.send_static(path[1:], "audio/mpeg")
             elif path in {"/dashboard.css", "/rewind.css", "/stories.css"}:
                 self.send_static(path[1:], "text/css; charset=utf-8")
-            elif path in {"/dashboard.js", "/rewind.js", "/stories.js"}:
+            elif path in {"/dashboard.js", "/dashboard-kit.js", "/topic-map.js", "/rewind.js", "/stories.js"}:
                 self.send_static(path[1:], "text/javascript; charset=utf-8")
             elif path in {"/api/rewind/stats", "/api/rewind/scope"}:
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
@@ -1027,7 +1040,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path not in {"/api/classify", "/api/rules/add", "/api/update", "/api/session/open", "/api/session/close",
-                        "/api/rewind/open", "/api/rewind/scope"}:
+                        "/api/rewind/open", "/api/rewind/play", "/api/rewind/export", "/api/rewind/scope"}:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
@@ -1037,7 +1050,27 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 token = self.headers.get("X-Log2Topic-Token", "")
                 if not token.isascii() or not secrets.compare_digest(token, self.csrf_token()):
                     raise ReviewError("Invalid dashboard token.", HTTPStatus.FORBIDDEN)
-                self.send_json(self.rewind_request(path, payload, write=True))
+                result = self.rewind_request(path, payload, write=True)
+                if path not in {"/api/rewind/play", "/api/rewind/export"}:
+                    self.send_json(result)
+                    return
+                if not result["stories"]:
+                    self.send_response(HTTPStatus.NO_CONTENT)
+                    self.end_headers()
+                    return
+                try:
+                    html = rewind_export.render(result, Path(self.static_dir))
+                except (OSError, ValueError):
+                    raise ReviewError("Could not build offline Rewind.", HTTPStatus.CONFLICT) from None
+                if result != self.rewind_request(path, payload, write=True):
+                    raise ReviewError("Rewind changed. Please reload.", HTTPStatus.CONFLICT)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Disposition", f'attachment; filename="Log2Topic-Rewind-{result["period"]}.html"')
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
                 return
             if path == "/api/session/open":
                 session_id = self.dashboard_session_id(payload)
@@ -1178,8 +1211,8 @@ def main(argv=None):
     except AttributeError:
         pass
     args = parse_args(argv)
-    if not 1 <= args.port <= 65535:
-        print("Error: port must be between 1 and 65535.")
+    if not 0 <= args.port <= 65535:
+        print("Error: port must be between 0 and 65535.")
         return 2
 
     print("Refreshing hierarchical classification metadata...")
@@ -1200,7 +1233,7 @@ def main(argv=None):
     lifecycle.attach(server)
     server.dashboard_lifecycle = lifecycle
 
-    url = f"http://127.0.0.1:{args.port}"
+    url = f"http://127.0.0.1:{server.server_port}"
     print(f"Log2Topic dashboard: {url}")
     print("Close every dashboard browser tab to stop automatically.")
     print("Press Ctrl+C to stop manually.")

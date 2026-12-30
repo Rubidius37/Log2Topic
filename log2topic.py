@@ -103,7 +103,8 @@ def print_help():
     print("  tray             Launch system tray icon (pystray) or desktop GUI (tkinter)")
     print("  gui              Open the desktop controller & settings window (tkinter)")
     print("  update           Update local Subject/ and Topic_Reviews/ documents")
-    print("  review           Open local statistics and classification review")
+    print("  dashboard, view  Open the local dashboard (also: review)")
+    print("  recap            Show topic statistics: recap --period YYYY[-MM|-Qn]")
     print("  rewind           Manage permissions, view statistics and open year-end stories")
     print("  sync-daily       Sync recent Daily_Logs notes to Notion")
     print("  sync-originals   Sync all original Daily_Logs notes only to Notion")
@@ -118,6 +119,8 @@ def main(argv=None):
         print_help()
         return 0
 
+    if args and args[0] == "recap":
+        args = ["rewind", "stats", *args[1:]]
     if args and args[0] == "rewind":
         # Do not seed sample journals or initialize a workspace during a privacy check.
         import rewind
@@ -145,7 +148,7 @@ def main(argv=None):
                     *filtered,
                 ],
             )
-        if cmd in {"review", "dashboard"}:
+        if cmd in {"review", "dashboard", "view"}:
             return run_python_script("classification_review_dashboard.py", rest)
         if cmd == "sync-daily":
             return run_python_script("sync_to_notion.py", ["--daily-only", *rest])

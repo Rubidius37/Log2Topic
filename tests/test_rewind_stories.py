@@ -64,6 +64,21 @@ class RewindStoryTests(unittest.TestCase):
         self.assertEqual(result["streak"]["evidence"], dict(start="2024-02-28", end="2024-03-01", days=3))
         self.assertEqual(result["interest"]["topics"], ["Later"])
         self.assertEqual(result["interest"]["evidence"], dict(active_days=3, total_days=6))
+
+    def test_player_calendar_and_books_use_verified_distinct_dates_and_rank(self):
+        self.note("Writing", "02-29", "02-29", "12-20", also=("Reading",))
+        self.note("Reading", "04-01")
+        self.note("Later", "12-21")
+        for name in ("A", "B", "C"):
+            self.note(name, "03-01")
+        result = stories(self.rows, date(2024, 12, 20))
+        self.assertEqual(result["calendar_days"], ["2024-02-29", "2024-03-01", "2024-04-01", "2024-12-20"])
+        self.assertEqual(result["leaders"][:2], [
+            dict(topic="Reading", active_days=3, record_count=4),
+            dict(topic="Writing", active_days=2, record_count=3),
+        ])
+        self.assertEqual(len(result["leaders"]), 4)
+        self.assertNotIn("Later", json.dumps(result))
         self.assertNotIn("discovery", result)
         self.assertEqual(stories(self.rows), stories(self.rows * 2))
         with self.assertRaises(ValueError):

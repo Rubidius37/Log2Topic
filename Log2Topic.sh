@@ -5,7 +5,7 @@ ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 SCRIPT_DIR="$ROOT/scripts"
 
 # The rebuild CLI initializes its selected workspace only for real writes.
-if [ "${1:-}" != "rebuild" ] && [ "${1:-}" != "rewind" ] && [ -f "$ROOT/setup_workspace.sh" ]; then
+if [ "${1:-}" != "rebuild" ] && [ "${1:-}" != "rewind" ] && [ "${1:-}" != "recap" ] && [ -f "$ROOT/setup_workspace.sh" ]; then
     sh "$ROOT/setup_workspace.sh"
 fi
 
@@ -16,12 +16,12 @@ run_subcommand() {
         update|local)
             exec sh "$SCRIPT_DIR/run_local.sh" --nopause "$@"
             ;;
-        review|dashboard)
+        review|dashboard|view)
             exec sh "$SCRIPT_DIR/run_classification_review_dashboard.sh" "$@"
             ;;
-        rewind)
+        rewind|recap)
             . "$SCRIPT_DIR/resolve_python.sh"
-            exec "$PYTHON_CMD" -u "$ROOT/log2topic.py" rewind "$@"
+            exec "$PYTHON_CMD" -u "$ROOT/log2topic.py" "$cmd" "$@"
             ;;
         sync-daily)
             exec sh "$SCRIPT_DIR/run_notion_daily_sync.sh" --nopause "$@"
@@ -57,7 +57,8 @@ run_subcommand() {
             echo "  tray             Launch system tray icon (pystray) or desktop GUI (tkinter)"
             echo "  gui              Open the desktop controller & settings window (tkinter)"
             echo "  update           Update local Subject and Topic_Reviews documents"
-            echo "  review           Open local statistics and classification review"
+            echo "  dashboard, view  Open local statistics and classification review (also: review)"
+            echo "  recap            Show topic statistics for a period"
             echo "  rewind           Manage permissions, view statistics and open year-end stories"
             echo "  sync-daily       Sync recent Daily_Logs notes to Notion"
             echo "  sync-originals   Sync all original Daily_Logs notes only to Notion"

@@ -1,7 +1,10 @@
 "use strict";
 
 Object.assign(translations.en, {
-  statistics: "Statistics", scope: "Topic scope", interval: "Period", prevPeriod: "Previous period",
+  statistics: "Dashboard", heatmap:"Heatmap", cards:"Cards", list:"List", display:"Topic view",
+  byPrimary:"Primary records", byDays:"Active days", area:"Tile size", mapHeading:"Topics",
+  mapHint:"Select a topic to filter activity. Each record has one primary topic.",
+  dayHint:"Days count separately for each topic. Select a tile to see its activity.", scope: "Topic scope", interval: "Period", prevPeriod: "Previous period",
   nextPeriod: "Next period", month: "Month", quarter: "Quarter", year: "Year", records: "Records",
   days: "Active days", topics: "Topics", streak: "Longest streak", trend: "Activity", measure: "Chart measure",
   ranking: "Topic ranking", rankHint: "Ranked by active days. Select a topic to chart it. Shares use primary topics.",
@@ -13,16 +16,16 @@ Object.assign(translations.en, {
   empty: "No eligible records in this period. Try another date or check your topic scope.",
   failed: "Could not verify the records. Check Rewind settings and update local documents in Classification Review.",
   retry: "Retry", dayUnit: "days", recordUnit: "records", peak: "Most active", through: "Through",
-  sealed: "Opens in {n} days", tomorrow: "Opens tomorrow", wait: "Your {year} stories stay sealed until {day}.",
-  ready: "Your year is ready", replay: "Read again", opened: "Already opened", open: "Open Rewind",
-  openNote: "Once opened, you can return to this edition any day.", openedNote: "Replays follow your current topic scope.",
-  archive: "Opened editions", noStories: "No eligible stories for this year. Check your topic scope.",
+  replay: "Read again", noStories: "No eligible stories for this year. Check your topic scope.",
   allTopics: "All topics", more: "Show all {n} topics", less: "Show fewer", loadingStory: "Finding your stories…",
   activityHint: "Select a month to view its days.", share: "Share", noData: "No records",
   scopeFailed: "Could not load or save the selection. Close and retry.", chartTitle: "Activity by period",
 });
 Object.assign(translations.ko, {
-  statistics: "통계", scope: "집계 주제 설정", interval: "조회 기간", prevPeriod: "이전 기간", nextPeriod: "다음 기간",
+  statistics: "대시보드", heatmap:"히트맵", cards:"한눈에", list:"목록", display:"주제 보기",
+  byPrimary:"대표 기록 수 기준", byDays:"활동일 기준", area:"면적 기준", mapHeading:"주제",
+  mapHint:"대표 주제별 기록 비중입니다. 주제를 선택하면 기록 흐름이 바뀝니다.",
+  dayHint:"여러 주제에 기록한 날은 주제별로 셉니다. 주제를 선택하면 기록 흐름이 바뀝니다.", scope: "집계 주제 설정", interval: "조회 기간", prevPeriod: "이전 기간", nextPeriod: "다음 기간",
   month: "월간", quarter: "분기", year: "연간", records: "기록 수", days: "활동일", topics: "주제 수",
   streak: "최장 연속 기록", trend: "기록 흐름", measure: "그래프 지표", ranking: "주제 순위",
   rankHint: "활동일 순으로 정렬했습니다. 주제를 누르면 기록 흐름이 바뀝니다. 비중은 대표 주제 기준입니다.",
@@ -34,10 +37,7 @@ Object.assign(translations.ko, {
   empty: "이 기간에는 집계할 기록이 없습니다. 다른 기간을 선택하거나 집계 주제를 확인하세요.",
   failed: "기록을 확인할 수 없습니다. Rewind 설정을 확인하고 분류 검토에서 로컬 문서를 갱신하세요.",
   retry: "다시 시도", dayUnit: "일", recordUnit: "건", peak: "가장 활발한 시기", through: "집계 기준일",
-  sealed: "개봉까지 {n}일", tomorrow: "내일 개봉해요", wait: "{year}년의 이야기는 {day}에 열어볼 수 있어요.",
-  ready: "한 해의 이야기가 도착했어요", replay: "다시 보기", opened: "개봉한 연말 결산", open: "연말 결산 열기",
-  openNote: "오늘 열어두면 언제든 다시 볼 수 있어요.", openedNote: "현재 허용한 주제만 담아 다시 보여드립니다.",
-  archive: "개봉한 결산", noStories: "선택한 해에 집계할 이야기가 없습니다. 집계 주제를 확인하세요.",
+  replay: "다시 보기", noStories: "선택한 해에 집계할 이야기가 없습니다. 집계 주제를 확인하세요.",
   allTopics: "전체 주제", more: "주제 {n}개 모두 보기", less: "접기", loadingStory: "한 해의 이야기를 찾는 중입니다.",
   activityHint: "월을 선택하면 일별 기록을 볼 수 있습니다.", share: "비중", noData: "기록 없음",
   scopeFailed: "설정을 불러오거나 저장하지 못했습니다. 창을 닫고 다시 시도하세요.", chartTitle: "기간별 활동",
@@ -166,6 +166,10 @@ async function startRewind() {
 
   function rank() {
     const rows = el("topicRows");
+    if (board.render(data,selected)) {
+      rows.replaceChildren();
+      return;
+    }
     rows.replaceChildren();
     const list = expanded ? data.topics : data.topics.slice(0, 6);
     list.forEach((item, index) => {
@@ -174,7 +178,9 @@ async function startRewind() {
       b.setAttribute("aria-pressed", selected === item);
       const parts = item.topic.split("/");
       const path = node("span", "topic-path");
-      path.append(node("strong", null, parts.pop()));
+      const name = node("strong", null, parts.pop());
+      board.decorate(name, item.topic);
+      path.append(name);
       if (parts.length) path.append(node("small", null, parts.join(" / ")));
       const track = node("span", "track");
       const fill = node("span");
@@ -196,42 +202,40 @@ async function startRewind() {
     el("moreTopics").textContent = expanded ? t("less") : t("more", {n: num(data.topic_count)});
   }
 
-  function renderEdition(edition) {
-    const unavailable = edition.status === "unavailable";
-    const locked = unavailable || edition.status === "locked";
-    const opened = edition.status === "opened";
-    el("edition").hidden = false;
-    el("editionYear").textContent = edition.year;
-    el("editionTitle").textContent = unavailable ? (ko ? "개봉 이력 확인 필요" : "Opening history unavailable") : locked ?
-      (edition.days_left === 1 ? t("tomorrow") : t("sealed", {n: num(edition.days_left)})) :
-      t(opened ? "opened" : "ready");
-    el("editionNote").textContent = unavailable ? (ko ? "개봉 날짜 파일을 확인해 주세요." : "Check rewind-opened.json.") :
-      locked ? t("wait", {year: edition.year, day: dateText(edition.available_on)}) :
-      t(opened ? "openedNote" : "openNote");
-    el("lockMark").style.display = locked ? "" : "none";
-    el("openMark").style.display = locked ? "none" : "";
-    el("openEdition").hidden = locked;
-    el("openEdition").textContent = t(opened ? "replay" : "open");
-    el("openEdition").onclick = locked ? null : () => openStory(edition.year);
-    const archive = el("archive");
-    const years = edition.opened_years.filter(year => year !== edition.year);
-    archive.replaceChildren(node("span", null, t("archive")));
-    archive.hidden = !years.length;
-    years.forEach(year => {
-      const b = node("button", null, year);
-      b.onclick = () => openStory(year);
-      archive.append(b);
-    });
-  }
+  const board = createTopicBoard({el, node, unit, ko, onSelect(item) {
+    selected = selected === item ? null : item;
+    renderChart();
+    board.highlight(selected);
+    el("trend").scrollIntoView({block:"nearest"});
+  }});
 
-  const openStory = createRewindPlayer({el, ko, node, post, dateText, months, unit, refresh: () => load()});
+  const openStory = createRewindPlayer({el, ko, refresh: year => load(year),
+    request: async (year, signal) => {
+      const response = await fetch("/api/rewind/play", {
+        method:"POST", signal,
+        headers: {"Content-Type":"application/json", "X-Log2Topic-Token": csrfToken},
+        body:JSON.stringify({year, language:uiLanguage})
+      });
+      if (!response.ok) {
+        const error = new Error();
+        error.code = (await response.json()).code;
+        throw error;
+      }
+      return response.status === 204 ? null : response.blob();
+    }});
 
   async function load(requested) {
     const ticket = ++serial;
     const message = el("statsMessage");
     selected = null;
+    for (const id of ["topicMap","mapRows","topicRows","chart","chartNote","clearTopic",
+                      "totalRecords","totalDays","totalTopics","streakDays"]) el(id).replaceChildren();
+    board.clear();
     expanded = false;
-    if (requested) period = requested;
+    if (requested) {
+      period = requested;
+      interval = period.length === 4 ? "year" : period.includes("-Q") ? "quarter" : "month";
+    }
     if (today) controls();
     message.textContent = t("loadingStats");
     message.hidden = false;
@@ -246,7 +250,10 @@ async function startRewind() {
       period = data.period;
       controls();
       message.hidden = true;
-      renderEdition(result.edition);
+      presentEdition(result.edition, ko, openStory);
+      const url = new URL(location.href);
+      url.searchParams.set("period",period);
+      history.replaceState(null, "", url);
       if (!result.enabled) {
         el("welcome").hidden = false;
         return;
@@ -347,6 +354,10 @@ async function startRewind() {
   el("clearTopic").onclick = () => { selected = null; renderChart(); rank(); };
   el("moreTopics").onclick = () => { expanded = !expanded; rank(); };
   el("measure").onchange = renderChart;
+  el("area").onchange = rank;
+  for (const id of ["mapView","cardView","listView"]) {
+    el(id).onclick = () => {board.view(id); rank();};
+  }
   for (let n = 1; n <= 5; n++) {
     el("depth").add(new Option(n === 5 ? t("fullPath") : t("level", {n}), n));
   }
@@ -387,6 +398,11 @@ async function startRewind() {
   el("statsNav").setAttribute("aria-current", "page");
   el("statsPage").hidden = false;
   document.title = "Log2Topic · " + t("statistics");
+  const initial = new URLSearchParams(location.search).get("period");
+  if (/^(?!0000)[0-9]{4}(-(0[1-9]|1[0-2]|Q[1-4]))?$/.test(initial)) {
+    interval = initial.length === 4 ? "year" : initial.includes("-Q") ? "quarter" : "month";
+    period = initial;
+  }
   await load();
 
   // A tab left open over midnight must pick up the server's new opening date.
