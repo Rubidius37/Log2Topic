@@ -1,4 +1,4 @@
-"""Manage local Rewind permissions, preview records and compute topic statistics."""
+"""Manage local Rewind permissions and preview records, statistics and stories."""
 
 import argparse
 from collections import defaultdict
@@ -12,8 +12,9 @@ import sys
 
 import hierarchical_classifier as hc
 import rewind_stats
+import rewind_stories
 from atomic_io import atomic_write_json
-from document_utils import is_prefix, source_date_key, validate_category_name
+from document_utils import is_prefix, resolve_document_language, source_date_key, validate_category_name
 from process_lock import LOCK_BUSY_EXIT_CODE, ProcessLockUnavailable, VaultProcessLock, get_vault_lock_path
 from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
 
@@ -251,6 +252,14 @@ def statistics(vault, state, period, *, today=None, depth=hc.CATEGORY_LEVELS, li
         return rewind_stats.summarize(period, rows, today=today, depth=depth, limit=limit)
 
 
+def stories(vault, state, period, *, today=None, limit=10, language=None):
+    today = today or date.today()
+    language = language or resolve_document_language()
+    # Discovery needs earlier eligible topics. Later years must never influence a replay.
+    with _verified_records(vault, state, today=min(today, period.end)) as rows:
+        return rewind_stories.select(period, rows, today=today, limit=limit, language=language)
+
+
 def _parse(argv):
     parser = argparse.ArgumentParser(prog="log2topic.py rewind", description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -262,6 +271,11 @@ def _parse(argv):
     stats.add_argument("--depth", type=int, choices=range(1, hc.CATEGORY_LEVELS + 1),
                        default=hc.CATEGORY_LEVELS, help="Group paths by their first N levels.")
     stats.add_argument("--limit", type=int, help="Show only the top N topics by active days.")
+    stories = sub.add_parser("stories", help="Preview selected annual stories as local JSON.")
+    stories.add_argument("--period", required=True, metavar="YYYY", help="Calendar year.")
+    stories.add_argument("--limit", type=int, choices=range(1, 11), default=10,
+                         help="Maximum number of stories. Sparse years may yield fewer.")
+    stories.add_argument("--language", choices=("ko", "en"), help="Override the document language.")
     sub.add_parser("disable", help="Clear all inclusions while retaining exclusions.")
     for action, help_text in (("include", "Include a topic and its descendants."),
                               ("exclude", "Exclude a topic subtree, journal file or Source ID."),
@@ -272,11 +286,14 @@ def _parse(argv):
             target.add_argument("--file", help="Workspace-relative Daily_Logs/...md path.")
             target.add_argument("--id", help="Source ID of one unit.")
     args = parser.parse_args(argv)
-    if args.action == "stats":
+    if args.action in ("stats", "stories"):
+        command = stats if args.action == "stats" else stories
         try:
             args.period = rewind_stats.Period.parse(args.period)
         except ValueError as exc:
-            stats.error(str(exc))
+            command.error(str(exc))
+        if args.action == "stories" and len(args.period.months) != 12:
+            stories.error("Use a calendar year (YYYY).")
         if args.limit is not None and args.limit < 1:
             stats.error("--limit must be positive.")
     return args
@@ -297,6 +314,8 @@ def main(argv=None):
                 result["entries"] = rows
         elif args.action == "stats":
             result = statistics(vault, state, args.period, depth=args.depth, limit=args.limit)
+        elif args.action == "stories":
+            result = stories(vault, state, args.period, limit=args.limit, language=args.language)
         elif args.action == "status":
             result = _read_policy(path)
         else:

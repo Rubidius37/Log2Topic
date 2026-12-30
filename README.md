@@ -166,6 +166,21 @@ Use `--depth` (1–5) to combine paths at a common level.
 Use `--limit` to shorten the list while keeping the full totals and shares.
 The output includes topic paths and activity dates. Keep it private.
 
+### Preview annual Rewind stories
+
+```sh
+python log2topic.py rewind stories --period 2024 --language en
+```
+
+Rewind selects up to ten short stories from eligible journal dates and topics.
+For example, it can find two subjects that often appeared together, a return after a long break,
+or a change in the leading topic across two months. Each story includes the supporting counts or dates.
+Use `--limit 3` for a shorter selection. A sparse year can produce fewer stories.
+
+The command checks prior eligible journals to spot newly recorded topics under the current rules.
+It prints local JSON without excerpts, file names or Source IDs. It never saves or opens an annual edition.
+Omit `--language` to use the document language.
+
 ## How It Compares
 
 | Tool / Approach | Primary Mechanism | How Log2Topic Differs |

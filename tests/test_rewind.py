@@ -179,6 +179,94 @@ class RewindTests(unittest.TestCase):
             self.assertIn("settings changed", self.cli("stats", "--period", "2024", code=1))
         self.assertEqual(self.cli("stats", "--period", "2024")["record_count"], 0)
 
+    def test_story_preview_public_entrypoint_and_bad_arguments(self):
+        def run(*args):
+            return subprocess.run([sys.executable, "-B", str(ROOT / "log2topic.py"),
+                                   "rewind", "stories", *args], capture_output=True, timeout=20,
+                                  encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+
+        empty = run("--period", "2024")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertEqual(json.loads(empty.stdout)["stories"], [])
+        for args in ([], ["--period", "2024-Q1"], ["--period", "0000"], ["--period", "2024-01"],
+                     ["--period", "2024", "--limit", "0"], ["--period", "2024", "--limit", "11"],
+                     ["--period", "2024", "--entries"]):
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                rewind.main(["stories", *args])
+            self.assertEqual(exc.exception.code, 2)
+        self.assertFalse(self.state.exists())
+        self.journal()
+        self.journal("2024-03-01.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        english = run("--period", "2024", "--language", "en", "--limit", "1")
+        self.assertEqual(english.returncode, 0, english.stderr)
+        first, = json.loads(english.stdout)["stories"]
+        self.assertEqual(first["title"], "The first page")
+        with patch.dict(os.environ, LOG2TOPIC_LANGUAGE="ko"):
+            first = self.cli("stories", "--period", "2024")["stories"][0]
+            self.assertEqual(first["title"], "올해의 첫 페이지")
+
+    def test_stories_apply_privacy_before_current_and_previous_year_selection(self):
+        self.journal("2023-01-01.md", "Alpha Beta")
+        self.journal("2023-01-02.md", "Beta")
+        self.journal("2024-01-01.md", body="Category: Projects/Alpha, Diary/Family\nPrivate")
+        self.journal("2024-01-02.md", body="An automatic-tag inside the entry.")
+        self.journal("2024-01-03.md", "Alpha Beta")
+        self.journal("2024-01-04.md", "Alpha Beta")
+        self.journal("2024-01-05.md", body="#### Hidden heading\nHidden text")
+        self.journal("2024-01-06.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        self.cli("include", "--topic", "Diary")
+        entries = self.cli("preview", "--entries")["entries"]
+        self.cli("exclude", "--topic", "Diary")
+        self.cli("exclude", "--topic", "Projects/Beta")
+        self.cli("exclude", "--file", "Daily_Logs/2024-01-03.md")
+        self.cli("exclude", "--id", next(r["source_id"] for r in entries if r["date"] == "2024-01-04"))
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.vault.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        selected = self.cli("stories", "--period", "2024")
+        self.assertEqual(selected["record_count"], 2)
+        self.assertEqual(selected["active_days"], 2)
+        self.assertEqual(selected["topic_count"], 1)
+        self.assertEqual(selected["stories"][0]["evidence"]["day"], "2024-01-05")
+        self.assertIn("discovery", [s["kind"] for s in selected["stories"]])
+        payload = json.dumps(selected)
+        self.assertNotRegex(payload, "Private|Diary|Family|Hidden|Beta|Daily_Logs|source_id|2023|automatic-tag")
+        for row in entries:
+            self.assertNotIn(row["source_id"], payload)
+        self.assertEqual(before, snapshot())
+        self.cli("exclude", "--file", "Daily_Logs/2023-01-01.md")
+        self.assertNotIn("discovery", [s["kind"] for s in self.cli("stories", "--period", "2024")["stories"]])
+
+    def test_stories_recheck_policy_and_verify_prior_but_not_later_journals(self):
+        earlier = self.journal("2023-01-01.md")
+        current = self.journal()
+        later = self.journal("2025-01-01.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        later.write_text("Changed", encoding="utf-8")
+        self.assertEqual(self.cli("stories", "--period", "2024")["record_count"], 1)
+        original = rewind.rewind_stories.select
+
+        def change(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.cli("disable")
+            return result
+
+        with patch.object(rewind.rewind_stories, "select", side_effect=change):
+            self.assertIn("settings changed", self.cli("stories", "--period", "2024", code=1))
+        self.cli("include", "--topic", "Projects")
+        earlier.write_text("Changed", encoding="utf-8")
+        self.assertIn(rewind.STALE, self.cli("stories", "--period", "2024", code=1))
+        self.cli("exclude", "--file", "Daily_Logs/2023-01-01.md")
+        current.unlink()
+        self.assertIn(rewind.STALE, self.cli("stories", "--period", "2024", code=1))
+
     def test_metadata_only_distinct_dated_units_and_no_side_effects(self):
         (self.daily / "hidden.png").write_bytes(b"fixture")
         self.journal("2024-02-29.md", body="#### Hidden heading\nHidden text\n![](hidden.png)")

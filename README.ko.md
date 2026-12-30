@@ -162,6 +162,16 @@ python log2topic.py rewind stats --period 2024 --limit 10
   - 활동일 수가 많은 주제부터 표시하고 대표 주제를 기준으로 비중을 계산함.
 - [기간별 주제 통계 안내](docs/USER_GUIDE.md#기간별-주제-통계)에서 상위 주제별 집계와 순위 제한 방법을 확인할 수 있음.
 
+### Rewind 연간 이야기 미리보기
+
+```sh
+python log2topic.py rewind stories --period 2024 --language ko
+```
+
+- 함께 등장한 주제, 한동안 뜸했던 주제의 귀환, 월별 순위 역전 등을 찾아 최대 10개 이야기를 선별함.
+- 각 이야기의 근거가 되는 날짜나 횟수를 JSON으로 출력함.
+- [이야기 선정 기준](docs/USER_GUIDE.md#연간-이야기-미리보기)에서 이전 연도 기록의 사용 범위와 출력 항목을 확인할 수 있음.
+
 ## 기존 도구와의 차이점
 
 | 도구 / 방식 | 주된 접근 방식 | Log2Topic과의 차이점 |

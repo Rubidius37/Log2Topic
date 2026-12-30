@@ -104,7 +104,7 @@ def print_help():
     print("  gui              Open the desktop controller & settings window (tkinter)")
     print("  update           Update local Subject/ and Topic_Reviews/ documents")
     print("  review           Open the local classification review dashboard")
-    print("  rewind           Manage Rewind permissions, preview records and view topic statistics")
+    print("  rewind           Manage permissions and preview records, topic statistics and annual stories")
     print("  sync-daily       Sync recent Daily_Logs notes to Notion")
     print("  sync-originals   Sync all original Daily_Logs notes only to Notion")
     print("  sync             Update local documents and run full Notion sync")
