@@ -33,6 +33,18 @@ class RewindStoryTests(unittest.TestCase):
                                   source_id=f"test-unit-{len(self.rows)}", topic=topic,
                                   topics=[topic, *also]))
 
+    def test_book_pages_group_distinct_sources_within_cutoff_and_same_root(self):
+        self.note("Art/Paint", "02-28", "02-28", "03-01", "12-21")
+        self.note("Art/Ink", "02-28", also=("Other/Reading",))
+        self.note("Art/Later", "12-21")
+        self.assertNotIn("book_pages", stories(self.rows))
+        pages = stories(self.rows * 2, date(2024, 12, 20), player=True)["book_pages"]
+        self.assertEqual(pages["Art/Paint"], [
+            dict(start="2024-02-28", records=2, alongside=["Art/Ink"]),
+            dict(start="2024-03-01", records=1, alongside=[]),
+        ])
+        self.assertNotRegex(json.dumps(pages), "test-unit|source_id|Later|12-21")
+
     def test_empty_future_sparse_and_invalid_queries(self):
         self.note("Earlier", "2023-12-31")
         self.note("Today", "02-29")
@@ -133,6 +145,8 @@ class RewindStoryTests(unittest.TestCase):
         dive = by_kind(self.rows)["deep_dive"]
         self.assertEqual(dive["topics"], ["Books/Travel"])
         self.assertEqual(dive["evidence"], dict(repeated_children=2, active_days=3))
+        player = by_kind(self.rows, player=True)["deep_dive"]
+        self.assertEqual(player["evidence"]["children"], ["Asia", "Europe"])
 
     def test_rank_swap_requires_two_present_leaders_no_tie_or_skipped_month(self):
         self.note("A", "01-01", "01-02", "01-03")

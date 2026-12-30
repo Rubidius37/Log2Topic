@@ -979,7 +979,8 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 if (path == "/api/rewind/export"
                         and rewind.edition_state(state, period.label, today=today)["status"] != "opened"):
                     raise rewind.EditionLocked("Open this edition before exporting.")
-                result = rewind.stories(vault, state, period, today=today, language=language)
+                result = rewind.stories(vault, state, period, today=today, language=language,
+                                        player=path in {"/api/rewind/play", "/api/rewind/export"})
                 if path == "/api/rewind/export" and not result["stories"]:
                     raise rewind.ScopeError("No stories available.")
                 return dict(result, theme=rewind_export.theme(result), language=language)

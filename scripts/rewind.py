@@ -298,7 +298,7 @@ def dashboard_stats(vault, state, period, *, today, depth):
     return dict(stats=stats, enabled=enabled, today=today.isoformat(), edition=edition)
 
 
-def stories(vault, state, period, *, today=None, limit=10, language=None):
+def stories(vault, state, period, *, today=None, limit=10, language=None, player=False):
     today = today or date.today()
     if len(period.months) != 12:
         raise ScopeError("Use a calendar year (YYYY).")
@@ -311,7 +311,7 @@ def stories(vault, state, period, *, today=None, limit=10, language=None):
         # Discovery uses earlier topics. Later years must never influence a replay.
         cutoff = date(int(period.label), 12, 20)
         with _verified_records(vault, state, today=cutoff) as rows:
-            return rewind_stories.select(period, rows, today=cutoff, limit=limit, language=language)
+            return rewind_stories.select(period, rows, today=cutoff, limit=limit, language=language, player=player)
 
     if edition["status"] == "opened":
         return select()

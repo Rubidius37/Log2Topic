@@ -88,7 +88,7 @@ def _calendar(stats, daily, by_topic, primary, previous, add):
             f"Your notes covered {count} topics across {roots} top-level categories.")
 
 
-def _connections(daily, by_topic, add):
+def _connections(daily, by_topic, add, player):
     # Each year fits in 366 bits. Avoid allocating two sets for every pair.
     bits = {day: 1 << i for i, day in enumerate(daily)}
     recurring = {}
@@ -127,8 +127,12 @@ def _connections(daily, by_topic, add):
             best = strength, parent
     if best:
         (children, _, total), parent = best
-        add("deep_dive", 12 + min(children * 2, 14), [parent],
-            dict(repeated_children=children, active_days=total),
+        evidence = dict(repeated_children=children, active_days=total)
+        if player:
+            examples = sorted((key for key, dates in branches[parent].items() if len(dates) >= 2),
+                              key=lambda key: (-len(branches[parent][key]), key.casefold(), key))
+            evidence["children"] = examples[:4]
+        add("deep_dive", 12 + min(children * 2, 14), [parent], evidence,
             f"‘{parent}’의 하위 주제 {children}개를 각각 이틀 이상 기록했습니다.",
             f"You wrote about {children} subtopics of “{parent}” on at least two days each.")
 
@@ -224,7 +228,29 @@ def _select(candidates, limit):
     return [chosen[k] for k in _TITLES if k in chosen]
 
 
-def select(period, rows, *, today, limit=10, language="ko"):
+def _contents(leaders, rows, daily):
+    """Dated entries and same-day context from permitted metadata only."""
+    books = {item["topic"]: Counter() for item in leaders}
+    seen = set()
+    for row in rows:
+        if row["source_id"] not in seen:
+            seen.add(row["source_id"])
+            for topic in books.keys() & set(row["topics"]):
+                books[topic][row["date"]] += 1
+    result = {}
+    for topic, counts in books.items():
+        pages = []
+        for day, count in sorted(counts.items()):
+            others = daily[day] - {topic}
+            # Never expose an unrelated branch as if it were a child topic.
+            related = sorted((t for t in others if t.split("/")[0] == topic.split("/")[0]),
+                             key=lambda t: (t.casefold(), t))
+            pages.append(dict(start=day, records=count, alongside=related[:2]))
+        result[topic] = pages
+    return result
+
+
+def select(period, rows, *, today, limit=10, language="ko", player=False):
     """Build a read-only annual selection. Only discovery uses earlier years."""
     if len(period.months) != 12 or not 1 <= limit <= 10 or language not in ("ko", "en"):
         raise ValueError("Check year, story limit and language.")
@@ -251,12 +277,13 @@ def select(period, rows, *, today, limit=10, language="ko"):
         return result
 
     # Reuse the distinct dates and the exact ranking used by the dashboard.
-    # Only the top four names leave the aggregation boundary for the book spines.
     result["calendar_days"] = sorted(daily)
     result["leaders"] = [
         {key: item[key] for key in ("topic", "active_days", "record_count")}
         for item in stats["topics"][:4]
     ]
+    if player:
+        result["book_pages"] = _contents(result["leaders"], current, daily)
 
     by_topic = defaultdict(set)
     for day, topics in daily.items():
@@ -272,7 +299,7 @@ def select(period, rows, *, today, limit=10, language="ko"):
         candidates[kind] = score, story
 
     _calendar(stats, daily, by_topic, primary, previous, add)
-    _connections(daily, by_topic, add)
+    _connections(daily, by_topic, add, player)
     _changes(stats, by_topic, add)
     _reversal(stats, add)
     result["stories"] = _select(candidates, limit)

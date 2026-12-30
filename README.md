@@ -176,9 +176,16 @@ can first be opened from December 20 through 31 in local time. Stories include r
 An edition with stories can then be replayed any day. Only the year and opening date are saved.
 Replays use current permissions and records. Empty results and older command previews do not count as openings.
 
-Tap the active-day count to see monthly totals. Pull a book from the top four topics to see its record count.
+Select an available envelope or **Open Rewind** to unfold the letter and reveal your year.
+In a saved HTML file, press the seal to begin. Skip the introduction or use the device's reduced
+motion setting to go straight to the calendar.
+
+Tap the active-day count to see monthly totals. Open a book to see dates, daily counts and other topics
+in the same category recorded that day. These details are also included in the saved HTML.
+After one book, you can continue or read more.
 Flip your streak pass, reveal the first page, or connect a pair of topics. The same scenes fit phones and desktops.
-The player waits at each result until you choose Next. Go back or turn on Auto for hands-free playback.
+**Next →** appears when the result is fully visible. Press the right arrow to perform the suggested
+action, then press it again to continue. The left arrow returns to your previous result. Turn on Auto for hands-free playback.
 Music is selected locally from your recording patterns. Music and effects have separate mute buttons.
 Use the download arrow to save a private, self-contained HTML replay including topic names and music.
 Later changes to exclusions or records cannot modify downloaded copies.
