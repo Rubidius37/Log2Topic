@@ -1,7 +1,8 @@
-"""Local Rewind scope. Only eligible dated units cross the boundary into future reports."""
+"""Manage local Rewind permissions, preview records and compute topic statistics."""
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import date
 import json
 import os
@@ -10,6 +11,7 @@ import re
 import sys
 
 import hierarchical_classifier as hc
+import rewind_stats
 from atomic_io import atomic_write_json
 from document_utils import is_prefix, source_date_key, validate_category_name
 from process_lock import LOCK_BUSY_EXIT_CODE, ProcessLockUnavailable, VaultProcessLock, get_vault_lock_path
@@ -185,12 +187,14 @@ def _check_file(vault, rel, records, tree, allowed):
     return result
 
 
-def eligible_records(vault, state, *, today=None):
-    """Return one metadata-only record per Source ID. Never read generated Markdown."""
+@contextmanager
+def _verified_records(vault, state, *, today, months=None):
+    """Check the same policy before reading and after computing the result."""
     path = state / ".runtime" / "rewind.json"
     policy = _read_policy(path)
     if not policy["include"]:
-        return []
+        yield []
+        return
     tree = _tree(vault)
     include = [_key(t) for t in policy["include"]]
     exclude = [_key(t) for t in policy["exclude"]]
@@ -202,7 +206,7 @@ def eligible_records(vault, state, *, today=None):
     index = _index(state)
     if not blocked.issubset(index) or any(not _local(vault / f).is_file() for f in policy["files"]):
         raise ScopeError("An excluded ID or file is missing. Review Rewind settings before continuing.")
-    through = (today or date.today()).isoformat()
+    through = today.isoformat()
 
     def allowed(topic):
         key = tuple(hc.normalize_name(part) for part in topic)
@@ -219,6 +223,8 @@ def eligible_records(vault, state, *, today=None):
             day = source_date_key(rel)
             if day == "0000-00-00" or day > through or os.path.normcase(rel) in files:
                 continue
+            if months is not None and day[:7] not in months:
+                continue
             paths = [tuple(m["path"]) for m in entry["matched_categories"]]
             if not paths or not all(paths):
                 raise ScopeError(STALE)
@@ -228,9 +234,21 @@ def eligible_records(vault, state, *, today=None):
             rows.extend(_check_file(vault, rel, records, tree, allowed))
     except (AttributeError, KeyError, TypeError, ValueError, OSError):
         raise ScopeError(STALE) from None
+    yield rows
     if _read_policy(path) != policy:
-        raise ScopeError("Rewind settings changed. Retry the preview.")
-    return sorted(rows, key=lambda r: (r["date"], r["source_id"]))
+        raise ScopeError("Rewind settings changed. Retry the command.")
+
+
+def eligible_records(vault, state, *, today=None):
+    """Return one metadata-only record per Source ID. Never read generated Markdown."""
+    with _verified_records(vault, state, today=today or date.today()) as rows:
+        return sorted(rows, key=lambda r: (r["date"], r["source_id"]))
+
+
+def statistics(vault, state, period, *, today=None, depth=hc.CATEGORY_LEVELS, limit=None):
+    today = today or date.today()
+    with _verified_records(vault, state, today=today, months=period.months) as rows:
+        return rewind_stats.summarize(period, rows, today=today, depth=depth, limit=limit)
 
 
 def _parse(argv):
@@ -239,6 +257,11 @@ def _parse(argv):
     sub.add_parser("status", help="Show this workspace's local inclusion and exclusion rules.")
     preview = sub.add_parser("preview", help="Count eligible journal units without generating a report.")
     preview.add_argument("--entries", action="store_true", help="Also show dates, topics and Source IDs.")
+    stats = sub.add_parser("stats", help="Show local topic statistics for a month, quarter or year.")
+    stats.add_argument("--period", required=True, help="YYYY-MM, YYYY-Q1 through YYYY-Q4, or YYYY.")
+    stats.add_argument("--depth", type=int, choices=range(1, hc.CATEGORY_LEVELS + 1),
+                       default=hc.CATEGORY_LEVELS, help="Group paths by their first N levels.")
+    stats.add_argument("--limit", type=int, help="Show only the top N topics by active days.")
     sub.add_parser("disable", help="Clear all inclusions while retaining exclusions.")
     for action, help_text in (("include", "Include a topic and its descendants."),
                               ("exclude", "Exclude a topic subtree, journal file or Source ID."),
@@ -248,7 +271,15 @@ def _parse(argv):
         if action != "include":
             target.add_argument("--file", help="Workspace-relative Daily_Logs/...md path.")
             target.add_argument("--id", help="Source ID of one unit.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.action == "stats":
+        try:
+            args.period = rewind_stats.Period.parse(args.period)
+        except ValueError as exc:
+            stats.error(str(exc))
+        if args.limit is not None and args.limit < 1:
+            stats.error("--limit must be positive.")
+    return args
 
 
 def main(argv=None):
@@ -264,6 +295,8 @@ def main(argv=None):
             result = dict(eligible=len(rows))
             if args.entries:
                 result["entries"] = rows
+        elif args.action == "stats":
+            result = statistics(vault, state, args.period, depth=args.depth, limit=args.limit)
         elif args.action == "status":
             result = _read_policy(path)
         else:

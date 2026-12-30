@@ -98,10 +98,86 @@ class RewindTests(unittest.TestCase):
 
         self.assertTrue(run("include", "--topic", "Projects/Alpha")["enabled"])
         self.assertEqual(run("preview"), {"eligible": 1})
+        report = run("stats", "--period", "2024-Q1", "--depth", "1", "--limit", "1")
+        self.assertEqual(report["topics"][0]["topic"], "Projects")
+        self.assertEqual(report["counts"], {"2024-01": 0, "2024-02": 0, "2024-03": 1})
         rel = "Daily_Logs/2024-03-20 기록.md"
         run("exclude", "--file", rel)
         self.assertEqual(run("status")["files"], [rel])
         self.assertEqual(run("preview", "--entries"), {"eligible": 0, "entries": []})
+        self.assertEqual(run("stats", "--period", "2024")["topics"], [])
+
+    def test_stats_disabled_and_invalid_arguments_do_not_create_state(self):
+        self.assertEqual(self.cli("stats", "--period", "2024")["record_count"], 0)
+        for args in ([], ["--period", "2024-Q5"], ["--period", "2024", "--depth", "6"],
+                     ["--period", "2024", "--limit", "0"], ["--period", "2024", "--entries"]):
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as exc:
+                rewind.main(["stats", *args])
+            self.assertEqual(exc.exception.code, 2)
+        self.assertFalse(self.state.exists())
+
+    def test_stats_honor_all_exclusions_before_grouping_and_leave_no_artifacts(self):
+        (self.daily / "hidden.png").write_bytes(b"fixture")
+        self.journal("2024-02-25.md", body="#### Hidden heading\nHidden body\n![](hidden.png)")
+        self.journal("2024-02-26.md", body="Category: Projects/Alpha, Diary/Family\nSample")
+        self.journal("2024-02-27.md", body="An automatic-tag inside the entry.")
+        self.journal("2024-02-28.md", "Alpha Beta")
+        self.journal("2024-02-29.md")
+        self.journal("undated.md")
+        self.journal("2024-02-30.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        self.cli("include", "--topic", "Diary")
+        rows = self.cli("preview", "--entries")["entries"]
+        self.assertEqual(len(rows), 5)
+        self.cli("exclude", "--topic", "Diary/Family")
+        self.cli("exclude", "--file", "Daily_Logs/2024-02-28.md")
+        self.cli("exclude", "--id", rows[-1]["source_id"])
+
+        def snapshot():
+            return {p: p.read_bytes() for p in self.vault.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        full = self.cli("stats", "--period", "2024-Q1")
+        self.assertEqual(full["record_count"], 2)
+        self.assertEqual([(t["topic"], t["record_count"], t["primary_count"]) for t in full["topics"]],
+                         [("Projects/Alpha", 2, 2), ("Projects/Beta", 1, 0)])
+        payload = json.dumps(full)
+        self.assertNotRegex(payload, "Hidden|hidden|Daily_Logs|Diary|Family|Alpha Beta|source_id")
+        for row in rows:
+            self.assertNotIn(row["source_id"], payload)
+        grouped = self.cli("stats", "--period", "2024-02", "--depth", "1")
+        self.assertEqual(grouped["topics"][0]["record_count"], 2)
+        self.assertEqual(before, snapshot())
+        self.cli("exclude", "--topic", "Projects/Beta")
+        self.assertEqual(self.cli("stats", "--period", "2024", "--depth", "1")["record_count"], 1)
+
+    def test_stats_validate_only_in_period_sources_but_all_exclusion_rules(self):
+        self.journal("2024-03-31.md")
+        later = self.journal("2024-04-01.md")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        later.write_text("Changed", encoding="utf-8")
+        self.assertEqual(self.cli("stats", "--period", "2024-Q1")["record_count"], 1)
+        self.assertIn(rewind.STALE, self.cli("stats", "--period", "2024-Q2", code=1))
+        self.cli("exclude", "--file", "Daily_Logs/2024-04-01.md")
+        later.unlink()
+        self.cli("stats", "--period", "2024-Q1", code=1)
+
+    def test_statistics_discarded_if_policy_changes_during_aggregation(self):
+        self.journal()
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        original = rewind.rewind_stats.summarize
+
+        def change(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.cli("disable")
+            return result
+
+        with patch.object(rewind.rewind_stats, "summarize", side_effect=change):
+            self.assertIn("settings changed", self.cli("stats", "--period", "2024", code=1))
+        self.assertEqual(self.cli("stats", "--period", "2024")["record_count"], 0)
 
     def test_metadata_only_distinct_dated_units_and_no_side_effects(self):
         (self.daily / "hidden.png").write_bytes(b"fixture")

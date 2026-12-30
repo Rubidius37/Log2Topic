@@ -149,6 +149,19 @@ python log2topic.py rewind status
   - `--entries`를 붙이면 날짜, 주제 경로, Source ID를 확인할 수 있음.
 - [사용자 안내](docs/USER_GUIDE.md#rewind-결산-범위-설정)에서 주제·파일·기록별 제외 방법과 적용 범위를 확인할 수 있음.
 
+### Rewind 기간별 주제 통계
+
+```sh
+python log2topic.py rewind stats --period 2024-02
+python log2topic.py rewind stats --period 2024-Q1 --depth 2
+python log2topic.py rewind stats --period 2024 --limit 10
+```
+
+- 허용한 기록의 월간·분기·연간 통계를 JSON으로 출력함.
+  - 월간은 일별로, 분기와 연간은 월별로 기록 수와 활동일 수를 표시함.
+  - 활동일 수가 많은 주제부터 표시하고 대표 주제를 기준으로 비중을 계산함.
+- [기간별 주제 통계 안내](docs/USER_GUIDE.md#기간별-주제-통계)에서 상위 주제별 집계와 순위 제한 방법을 확인할 수 있음.
+
 ## 기존 도구와의 차이점
 
 | 도구 / 방식 | 주된 접근 방식 | Log2Topic과의 차이점 |
