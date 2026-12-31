@@ -141,7 +141,8 @@ Choose **Open dashboard** in the tray or run `python log2topic.py dashboard`. Fr
 - **Topic scope** controls which records appear. Update local documents and select topics to get started. The initial selection is empty.
 - **Dashboard** shows records, active days, topics and your longest streak. Choose a month, quarter or year. Select a topic in Heatmap, Cards or List to filter the chart. Select a month to see its days.
 - **Heatmap** sizes tiles by primary records, counting each entry once. Switch to active days to count a day separately for every topic you recorded.
-- **Classification Review** opens your review queue.
+- **Classification Review** opens the review queue. Switch between **Preview** and **Markdown** to check a note. Open **Source info** for its file, line and ID.
+  - On small screens, open **Review queue** to choose a note, then switch between **Note** and **Categories**. Check the selected paths above **Apply selected categories** before saving.
 - **Year-end letters** collects the editions you have opened. Choose a year to replay it with your current permissions. A small December reminder gives way to a sealed envelope when a new Rewind is ready.
 
 The dashboard and Rewind use Korean when it is your browser's first preferred language and English otherwise. Use **한글** or **EN** to switch, or open the dashboard with `?lang=en` or `?lang=ko`. In automatic mode, a newly saved private Rewind HTML file follows the browser that opens it. A manual selection stays with the file. Your topics and notes retain their original text.

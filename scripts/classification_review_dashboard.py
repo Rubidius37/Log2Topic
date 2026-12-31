@@ -995,7 +995,8 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 self.send_static(path[1:], "audio/mpeg")
             elif path in {"/dashboard.css", "/rewind.css", "/stories.css", "/letterbox.css"}:
                 self.send_static(path[1:], "text/css; charset=utf-8")
-            elif path in {"/dashboard.js", "/dashboard-kit.js", "/topic-map.js", "/rewind.js", "/stories.js"}:
+            elif path in {"/dashboard.js", "/dashboard-kit.js", "/topic-map.js", "/rewind.js", "/stories.js",
+                          "/review-markdown.js"}:
                 self.send_static(path[1:], "text/javascript; charset=utf-8")
             elif path in {"/api/rewind/stats", "/api/rewind/scope"}:
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)

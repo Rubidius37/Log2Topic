@@ -5,6 +5,8 @@ let csrfToken = "";
 const translations = {
   en: {
     pageTitle: "Log2Topic Classification Review", heading: "Classification Review", waiting: "waiting",
+    readNote: "Note", categorize: "Categories", rendered: "Preview", location: "Source info",
+    noBody: "This section contains only a heading.", noPaths: "No matching categories.",
     refresh: "Reload list", updateDocuments: "Update local documents",
     updating: "Reclassifying the latest logs and updating local documents…",
     reviewType: "Review type", all: "All", missingLevel1: "Missing Level 1",
@@ -19,16 +21,18 @@ const translations = {
     addRuleButton: "Add rule", addingRule: "Adding rule to Classification_Rules.md and rebuilding...",
     ruleAdded: "Classification rule added.",
     pathSearchLabel: "Path search", categorySearch: "Search category name", apply: "Apply selected categories",
-    sourceError: "Check source", other: "Other review", noLevel1: "No recognized Level 1 Heading.",
+    sourceError: "Check source", other: "Other review", noLevel1: "No matching top-level heading.",
     stoppedReason: "Could not determine a child category: {value}", unknownReason: "Unknown manual category: {value}",
     conflictReason: "Manual category ({manual}) conflicts with heading ({heading})",
     responseError: "Could not read the server response. ({status})", requestError: "Request failed. ({status})",
     loading: "Loading classification results.", untitled: "Untitled", noDate: "No date",
-    noContent: "Could not load the source section.", selected: "{count} final path(s) selected",
+    noContent: "Could not load the source section.", selected: "Selected paths ({count})",
     saving: "Saving source categories and rebuilding hierarchical results.", applied: "Categories applied."
   },
   ko: {
     pageTitle: "Log2Topic 분류 검토", heading: "분류 검토", waiting: "검토 대기",
+    readNote: "기록", categorize: "분류", rendered: "본문", location: "원본 위치",
+    noBody: "제목만 있는 구간입니다.", noPaths: "일치하는 분류가 없습니다.",
     refresh: "목록 새로 고침", updateDocuments: "로컬 문서 갱신",
     updating: "최신 일지를 다시 분류하고 로컬 문서를 갱신하고 있습니다.",
     reviewType: "검토 유형", all: "전체", missingLevel1: "Level 1 없음",
@@ -43,12 +47,12 @@ const translations = {
     addRuleButton: "규칙 추가", addingRule: "Classification_Rules.md에 규칙을 추가하고 다시 분류하는 중입니다...",
     ruleAdded: "새 분류 규칙을 추가했습니다.",
     pathSearchLabel: "경로 검색", categorySearch: "분류 이름 검색", apply: "선택한 분류 적용",
-    sourceError: "원본 확인 필요", other: "기타 검토", noLevel1: "인식된 Level 1 Heading이 없습니다.",
+    sourceError: "원본 확인 필요", other: "기타 검토", noLevel1: "최상위 분류 제목을 찾지 못했습니다.",
     stoppedReason: "하위 분류를 결정하지 못했습니다: {value}", unknownReason: "분류 규칙에 없는 수동 경로입니다: {value}",
     conflictReason: "수동 분류({manual})가 현재 Heading({heading})과 충돌합니다",
     responseError: "서버 응답을 읽을 수 없습니다. ({status})", requestError: "요청에 실패했습니다. ({status})",
     loading: "분류 결과를 불러오는 중입니다.", untitled: "제목 없음", noDate: "날짜 없음",
-    noContent: "원본 구간을 불러오지 못했습니다.", selected: "{count}개 최종 경로 선택",
+    noContent: "원본 구간을 불러오지 못했습니다.", selected: "선택한 경로 {count}개",
     saving: "원본 분류를 저장하고 계층형 결과를 다시 생성하는 중입니다.", applied: "분류를 적용했습니다."
   },
 };
@@ -174,10 +178,6 @@ function clearCategoryBranch(path) {
   replaceSelectedPaths(
     selectedPathArrays().filter((selected) => !isSameOrAncestorPath(path, selected))
   );
-}
-
-function isCategoryPathChecked(path) {
-  return selectedPathArrays().some((selected) => isSameOrAncestorPath(path, selected));
 }
 
 function formatReviewReason(reason) {
@@ -323,7 +323,9 @@ function syncSelectionFromItem() {
 function setBusy(value, message = "") {
   state.busy = value;
   elements.refreshButton.disabled = value;
+  elements.clearSelectionButton.disabled = value;
   elements.updateButton.disabled = value;
+  elements.queueToggle.disabled = value;
   const item = selectedItem();
   elements.applyButton.disabled = value || !item || state.selectedPaths.size === 0 || Boolean(item.metadata_stale);
   if (elements.resetManualButton) {
@@ -367,6 +369,7 @@ function renderCounts() {
     }
   });
   elements.reviewCount.textContent = String(counts.all);
+  elements.queueTotal.textContent = String(counts.all);
   elements.countAll.textContent = String(counts.all);
   elements.countMissing.textContent = String(counts["missing-level-1"]);
   elements.countParent.textContent = String(counts["parent-category"]);
@@ -375,6 +378,12 @@ function renderCounts() {
 
 function renderReviewList() {
   const visible = filteredItems();
+  // Filtering a modal queue must not change the note being edited behind it.
+  if (!elements.queueDialog.open && !visible.some(item => item.source_id === state.selectedSourceId)) {
+    state.selectedSourceId = visible[0]?.source_id || null;
+    syncSelectionFromItem();
+  }
+  elements.queueEmpty.hidden = visible.length > 0;
   elements.reviewList.replaceChildren();
   visible.forEach((item) => {
     const row = document.createElement("li");
@@ -383,11 +392,18 @@ function renderReviewList() {
     button.className = "review-item";
     if (item.source_id === state.selectedSourceId) {
       button.classList.add("active");
+      button.setAttribute("aria-current", "true");
     }
     button.addEventListener("click", () => {
-      state.selectedSourceId = item.source_id;
-      syncSelectionFromItem();
+      if (state.busy) return;
+      closeQueue(true);
+      showPane(false);
+      if (state.selectedSourceId !== item.source_id) {
+        state.selectedSourceId = item.source_id;
+        syncSelectionFromItem();
+      }
       renderAll();
+      if (!narrowQueue.matches) elements.reviewList.querySelector(".active")?.focus({ preventScroll: true });
       setMessage("", "");
     });
 
@@ -396,35 +412,52 @@ function renderReviewList() {
     title.textContent = item.source_heading || t("untitled");
     const meta = document.createElement("span");
     meta.className = "review-item-meta";
-    meta.textContent = `${item.source_log || t("noDate")} · ${item.source_path}:${item.source_line}`;
+    meta.textContent = item.source_log === title.textContent ? "" : item.source_log || t("noDate");
+    meta.hidden = !meta.textContent;
+    button.title = `${title.textContent} · ${item.source_path}:${item.source_line}`;
     const kind = document.createElement("span");
     kind.className = "review-kind";
     const labels = kindLabels();
     kind.textContent = labels[item.review_kind] || labels.other;
-    button.append(title, meta, kind);
+    button.append(meta, kind, title);
     row.appendChild(button);
     elements.reviewList.appendChild(row);
   });
-
-  if (!visible.some((item) => item.source_id === state.selectedSourceId)) {
-    state.selectedSourceId = visible.length ? visible[0].source_id : null;
-    syncSelectionFromItem();
-  }
 }
 
+function renderSource(item) {
+  const heading = item.source_heading || t("untitled");
+  const parents = [...(item.source_heading_path || [])];
+  if (parents.at(-1) === heading) parents.pop();
+  elements.sourceBreadcrumb.textContent = parents.join("  ›  ");
+  elements.sourceDate.textContent = item.source_log === heading ? "" : item.source_log || t("noDate");
+  elements.sourceHeading.textContent = heading;
+  elements.sourceLocation.textContent = `${item.source_path}:${item.source_line} · Source ID ${item.source_id}`;
+  elements.sourceLocation.hidden = true;
+  elements.locationToggle.setAttribute("aria-expanded", "false");
+  elements.sourceContent.textContent = item.content || t("noContent");
+  // Only omit an exact duplicate of the heading shown above the preview.
+  let text = item.content || t("noContent");
+  const first = text.match(/^ {0,3}#{1,6}[ \t]+([^\r\n]+)/);
+  if (first && first[1].trim() === heading) text = text.slice(first[0].length).replace(/^[\r\n]+/, "");
+  renderReviewMarkdown(elements.sourcePreview, text || t("noBody"));
+  elements.sourceContent.scrollTop = elements.sourcePreview.scrollTop = 0;
+  elements.categoryList.scrollTop = 0;
+  elements.ruleBuilder.open = false;
+}
+
+let displayedItem = null;
 function renderWorkspace() {
   const item = selectedItem();
   const hasItem = Boolean(item);
   elements.emptyState.hidden = hasItem;
   elements.reviewWorkspace.hidden = !hasItem;
-  if (!item) {
-    return;
+  if (item !== displayedItem) {
+    if (item?.source_id !== displayedItem?.source_id) showPane(false);
+    if (item) renderSource(item);
+    displayedItem = item;
   }
-
-  elements.sourceBreadcrumb.textContent = (item.source_heading_path || []).join(" > ");
-  elements.sourceHeading.textContent = item.source_heading || t("untitled");
-  elements.sourceLocation.textContent = `${item.source_path}:${item.source_line} · Source ID ${item.source_id}`;
-  elements.sourceContent.textContent = item.content || t("noContent");
+  if (!item) return;
   elements.staleIndicator.hidden = !item.metadata_stale;
   if (elements.resetManualButton) {
     elements.resetManualButton.hidden = !item.has_manual_category;
@@ -444,10 +477,12 @@ function renderWorkspace() {
   renderCategories();
 }
 
+const categoryInputs = new Map();
 function renderCategories() {
+  categoryInputs.clear();
   const query = state.categorySearch.trim().toLocaleLowerCase();
   elements.categoryList.replaceChildren();
-  state.categories.forEach((category) => {
+  state.categories.forEach((category, index) => {
     const fullPath = category.path.join(" > ");
     if (query && !fullPath.toLocaleLowerCase().includes(query)) {
       return;
@@ -456,35 +491,59 @@ function renderCategories() {
     row.className = "category-row";
     row.style.paddingLeft = `${8 + (category.depth - 1) * 16}px`;
     const checkbox = document.createElement("input");
-    const id = `category-${category.path.map((value) => encodeURIComponent(value)).join("-")}`;
+    const id = `category-${index}`;
     checkbox.type = "checkbox";
     checkbox.id = id;
     checkbox.dataset.selectable = category.selectable ? "true" : "false";
     checkbox.disabled = !category.selectable || state.busy;
-    checkbox.checked = isCategoryPathChecked(category.path);
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) {
         selectCategoryPath(category.path);
       } else {
         clearCategoryBranch(category.path);
       }
-      renderCategories();
+      // Keep the focused row and scroll position when ancestor checks change.
+      updateSelectionState();
     });
     const label = document.createElement("label");
     label.htmlFor = id;
     label.textContent = category.label;
+    if (query && category.depth > 1) {
+      const ancestors = document.createElement("small");
+      ancestors.textContent = category.path.slice(0, -1).join(" › ");
+      label.append(ancestors);
+      ancestors.id = id + "-parent";
+      checkbox.setAttribute("aria-label", category.label);
+      checkbox.setAttribute("aria-describedby", ancestors.id);
+      row.style.paddingLeft = "8px";
+    }
     label.title = fullPath;
     const depth = document.createElement("span");
     depth.className = "category-depth";
     depth.textContent = `L${category.depth}`;
     row.append(checkbox, label, depth);
+    categoryInputs.set(checkbox, category.path);
     elements.categoryList.appendChild(row);
   });
+  if (!elements.categoryList.childElementCount) {
+    const empty = document.createElement("p");
+    empty.textContent = t("noPaths");
+    elements.categoryList.append(empty);
+  }
   updateSelectionState();
 }
 
 function updateSelectionState() {
-  elements.selectedCount.textContent = t("selected", { count: state.selectedPaths.size });
+  const selected = selectedPathArrays();
+  for (const [box, path] of categoryInputs) {
+    box.checked = selected.some(leaf => isSameOrAncestorPath(path, leaf));
+  }
+  elements.selectedCount.textContent = t("selected", { count: selected.length });
+  for (const path of selected) {
+    const value = document.createElement("span");
+    value.textContent = path.join(" › ");
+    elements.selectedCount.append(value);
+  }
   const item = selectedItem();
   elements.applyButton.disabled = state.busy || !item || item.metadata_stale || state.selectedPaths.size === 0;
 }
@@ -623,32 +682,100 @@ async function addNewRule() {
   }
 }
 
+function showPane(categories) {
+  elements.showSource.setAttribute("aria-pressed", String(!categories));
+  elements.showCategories.setAttribute("aria-pressed", String(categories));
+  elements.reviewWorkspace.classList.toggle("choosing", categories);
+}
+
+function showMarkdown(raw) {
+  elements.rawMode.setAttribute("aria-pressed", String(raw));
+  elements.renderedMode.setAttribute("aria-pressed", String(!raw));
+  elements.sourcePreview.hidden = raw;
+  elements.sourceContent.hidden = !raw;
+}
+
+const narrowQueue = window.matchMedia("(max-width: 1050px)");
+let queueSnapshot;
+
+function closeQueue(confirmed = false) {
+  if (!elements.queueDialog.open) return;
+  if (!confirmed && queueSnapshot) {
+    state.reviewSearch = elements.reviewSearch.value = queueSnapshot.search;
+    setReviewFilter(queueSnapshot.filter);
+    renderReviewList();
+  }
+  queueSnapshot = null;
+  elements.queueDialog.close();
+}
+
+function setReviewFilter(filter) {
+  state.filter = filter;
+  document.querySelectorAll(".filter-button").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.filter === filter));
+  });
+}
+
+function setupReviewLayout() {
+  const {queueDialog, queuePanel, reviewShell, queueToggle} = elements;
+  function moveQueue() {
+    if (narrowQueue.matches) {
+      queueDialog.append(queuePanel);
+    } else {
+      closeQueue();
+      reviewShell.prepend(queuePanel);
+    }
+  }
+  narrowQueue.addEventListener("change", moveQueue);
+  if (narrowQueue.matches) moveQueue();
+  queueToggle.addEventListener("click", () => {
+    queueSnapshot = { search: state.reviewSearch, filter: state.filter };
+    queueDialog.showModal();
+    elements.queueClose.focus();
+    elements.reviewList.querySelector(".active")?.scrollIntoView({block: "nearest"});
+  });
+  elements.queueClose.addEventListener("click", () => closeQueue());
+  queueDialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeQueue();
+  });
+  queueDialog.addEventListener("click", event => {
+    if (event.target === queueDialog) closeQueue();
+  });
+  elements.locationToggle.addEventListener("click", () => {
+    elements.sourceLocation.hidden = !elements.sourceLocation.hidden;
+    elements.locationToggle.setAttribute("aria-expanded", String(!elements.sourceLocation.hidden));
+  });
+  elements.showSource.addEventListener("click", () => showPane(false));
+  elements.showCategories.addEventListener("click", () => showPane(true));
+  elements.rawMode.addEventListener("click", () => showMarkdown(true));
+  elements.renderedMode.addEventListener("click", () => showMarkdown(false));
+  elements.refreshButton.title = t("refresh");
+  elements.updateButton.title = t("updateDocuments");
+}
+
 function bindEvents() {
+  setupReviewLayout();
   document.querySelectorAll(".filter-button").forEach((button) => {
     button.addEventListener("click", () => {
-      state.filter = button.dataset.filter;
-      document.querySelectorAll(".filter-button").forEach((value) => {
-        value.classList.toggle("active", value === button);
-      });
-      const visible = filteredItems();
-      if (!visible.some((item) => item.source_id === state.selectedSourceId)) {
-        state.selectedSourceId = visible.length ? visible[0].source_id : null;
-        syncSelectionFromItem();
-      }
-      renderAll();
+      setReviewFilter(button.dataset.filter);
+      if (elements.queueDialog.open) renderReviewList();
+      else renderAll();
     });
   });
   elements.reviewSearch.addEventListener("input", (event) => {
     state.reviewSearch = event.target.value;
-    renderAll();
+    if (elements.queueDialog.open) renderReviewList();
+    else renderAll();
   });
   elements.categorySearch.addEventListener("input", (event) => {
     state.categorySearch = event.target.value;
+    elements.categoryList.scrollTop = 0;
     renderCategories();
   });
   elements.clearSelectionButton.addEventListener("click", () => {
     state.selectedPaths.clear();
-    renderCategories();
+    updateSelectionState();
   });
   if (elements.resetManualButton) {
     elements.resetManualButton.addEventListener("click", resetManualClassification);
@@ -690,7 +817,9 @@ function initializeElements() {
     "sourceContent", "staleIndicator", "mergeAboveButton", "selectedCount", "resetManualButton",
     "clearSelectionButton", "categorySearch", "categoryList",
     "fillHeadingRuleButton", "newRulePath", "newRuleKeywords", "addRuleButton",
-    "actionMessage", "applyButton",
+    "actionMessage", "applyButton", "sourcePreview", "sourceDate", "locationToggle",
+    "queuePanel", "reviewShell", "queueDialog", "queueToggle", "queueClose", "queueTotal", "queueEmpty",
+    "showSource", "showCategories", "rawMode", "renderedMode", "ruleBuilder",
   ].forEach((id) => {
     elements[id] = document.getElementById(id);
   });

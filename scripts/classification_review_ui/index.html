@@ -143,94 +143,107 @@
     </div>
     <div id="storyList" aria-live="polite"></div>
   </dialog>
-  <div id="reviewPage" class="layout" hidden>
-  <header class="app-header">
-    <div>
-      <h1 data-i18n="heading">Classification Review</h1>
-    </div>
-    <div class="header-actions">
-      <div class="review-count" aria-live="polite"><strong id="reviewCount">0</strong><span data-i18n="waiting">waiting</span></div>
-      <button class="secondary-button" id="refreshButton" type="button" data-i18n="refresh">Refresh</button>
-      <button class="secondary-button" id="updateButton" type="button" data-i18n="updateDocuments">Update local documents</button>
-    </div>
-  </header>
-
-  <nav class="filter-bar" aria-label="Review type" data-i18n-aria="reviewType">
-    <button class="filter-button active" type="button" data-filter="all"><span data-i18n="all">All</span> <span id="countAll">0</span></button>
-    <button class="filter-button" type="button" data-filter="missing-level-1"><span data-i18n="missingLevel1">Missing Level 1</span> <span id="countMissing">0</span></button>
-    <button class="filter-button" type="button" data-filter="parent-category"><span data-i18n="parentStop">Stopped at parent</span> <span id="countParent">0</span></button>
-    <button class="filter-button" type="button" data-filter="invalid-manual"><span data-i18n="invalidManual">Invalid manual path</span> <span id="countInvalid">0</span></button>
-  </nav>
-
-  <div id="actionMessage" class="action-message" role="status" aria-live="polite"></div>
-  <main class="app-shell">
-    <aside class="review-queue" aria-label="Review queue" data-i18n-aria="reviewQueue">
-      <div class="queue-header">
-        <label for="reviewSearch" data-i18n="reviewQueue">Review queue</label>
-        <input id="reviewSearch" type="search" placeholder="Search title or source path" data-i18n-placeholder="reviewSearch">
+  <main id="reviewPage" class="layout" hidden>
+    <header class="app-header">
+      <div class="review-title">
+        <h1 data-i18n="heading">Classification Review</h1>
+        <span class="review-count" aria-live="polite"><strong id="reviewCount">0</strong> <span data-i18n="waiting">waiting</span></span>
       </div>
-      <ol id="reviewList" class="review-list"></ol>
-    </aside>
-
-    <section id="emptyState" class="empty-state">
-      <h2 data-i18n="emptyTitle">Nothing to review</h2>
-      <p data-i18n="emptyBody">No classification review items match this filter.</p>
-    </section>
-
-    <section id="reviewWorkspace" class="review-workspace" hidden>
-      <div class="workspace-header">
-        <div class="workspace-title">
-          <div id="sourceBreadcrumb" class="breadcrumb"></div>
-          <h2 id="sourceHeading"></h2>
-          <div id="sourceLocation" class="source-location"></div>
-        </div>
-        <div id="reviewReasons" class="reason-list"></div>
+      <button class="soft" id="queueToggle" type="button" aria-haspopup="dialog" aria-controls="queueDialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"/></svg>
+        <span data-i18n="reviewQueue">Review queue</span><b id="queueTotal"></b>
+      </button>
+      <div class="header-actions">
+        <button class="soft" id="refreshButton" type="button" data-i18n-aria="refresh">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2-5l2 2m0-6v6h-6"/></svg>
+          <span data-i18n="refresh">Reload list</span>
+        </button>
+        <button class="soft" id="updateButton" type="button" data-i18n-aria="updateDocuments">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h9l5 5v4m-5-9v6h5M5 3v18h6m-3-9h4m-4 4h2m4 2 3 3 5-7"/></svg>
+          <span data-i18n="updateDocuments">Update local documents</span>
+        </button>
       </div>
-
-      <div class="workspace-grid">
-        <section class="source-pane" aria-labelledby="sourcePaneTitle">
+    </header>
+    <div id="actionMessage" class="action-message" role="status" aria-live="polite"></div>
+    <div id="reviewShell" class="app-shell">
+      <aside id="queuePanel" class="review-queue" aria-labelledby="queueTitle">
+        <div class="queue-header">
           <div class="pane-header">
-            <h3 id="sourcePaneTitle" data-i18n="sourceSection">Source section</h3>
-            <div>
-              <button class="text-button" id="mergeAboveButton" type="button" hidden data-i18n="mergeAbove">Merge into previous</button>
-              <span id="staleIndicator" class="stale-indicator" hidden data-i18n="sourceChanged">Source changed</span>
-            </div>
+            <label id="queueTitle" for="reviewSearch" data-i18n="reviewQueue">Review queue</label>
+            <button type="button" id="queueClose" class="step" data-i18n-aria="close">×</button>
           </div>
-          <pre id="sourceContent" class="source-content"></pre>
-        </section>
-
-        <aside class="category-pane" aria-labelledby="categoryPaneTitle">
-          <div class="pane-header category-header">
-            <div>
-              <h3 id="categoryPaneTitle" data-i18n="categoryPaths">Category paths</h3>
-              <span id="selectedCount" class="selected-count">0 selected</span>
+          <input id="reviewSearch" type="search" placeholder="Search title or source path" data-i18n-placeholder="reviewSearch">
+          <div class="filter-bar" role="group" data-i18n-aria="reviewType">
+            <button class="filter-button" type="button" data-filter="all" aria-pressed="true"><span data-i18n="all">All</span><b id="countAll">0</b></button>
+            <button class="filter-button" type="button" data-filter="missing-level-1" aria-pressed="false"><span data-i18n="missingLevel1">Missing Level 1</span><b id="countMissing">0</b></button>
+            <button class="filter-button" type="button" data-filter="parent-category" aria-pressed="false"><span data-i18n="parentStop">Stopped at parent</span><b id="countParent">0</b></button>
+            <button class="filter-button" type="button" data-filter="invalid-manual" aria-pressed="false"><span data-i18n="invalidManual">Invalid manual path</span><b id="countInvalid">0</b></button>
+          </div>
+        </div>
+        <ol id="reviewList" class="review-list"></ol>
+        <p id="queueEmpty" hidden data-i18n="emptyBody"></p>
+      </aside>
+      <section id="emptyState" class="empty-state">
+        <h2 data-i18n="emptyTitle">Nothing to review</h2>
+        <p data-i18n="emptyBody">No classification review items match this filter.</p>
+      </section>
+      <section id="reviewWorkspace" class="review-workspace" hidden>
+        <header class="workspace-header">
+          <div class="source-meta">
+            <time id="sourceDate"></time><span id="sourceBreadcrumb"></span>
+            <button type="button" class="text-button" id="locationToggle" aria-controls="sourceLocation" aria-expanded="false" data-i18n="location">Source info</button>
+          </div>
+          <div id="sourceLocation" hidden></div>
+          <h2 id="sourceHeading"></h2>
+          <div id="reviewReasons" class="reason-list"></div>
+          <div id="staleIndicator" class="stale-indicator" hidden data-i18n="sourceChanged"></div>
+        </header>
+        <div class="segments" id="paneSwitch" role="group" data-i18n-aria="heading">
+          <button id="showSource" type="button" aria-controls="sourcePane" aria-pressed="true" data-i18n="readNote">Note</button>
+          <button id="showCategories" type="button" aria-controls="categoryPane" aria-pressed="false" data-i18n="categorize">Categories</button>
+        </div>
+        <div class="workspace-grid">
+          <section id="sourcePane" class="source-pane" data-i18n-aria="sourceSection">
+            <div class="pane-header">
+              <div class="segments" id="sourceMode" role="group" data-i18n-aria="sourceSection">
+                <button type="button" id="renderedMode" aria-pressed="true" data-i18n="rendered">Preview</button>
+                <button type="button" id="rawMode" aria-pressed="false">Markdown</button>
+              </div>
+              <button class="text-button" id="mergeAboveButton" type="button" hidden data-i18n="mergeAbove">Merge into previous</button>
             </div>
-            <div>
+            <article id="sourcePreview" class="source-content" tabindex="0"></article>
+            <pre id="sourceContent" class="source-content" tabindex="0" hidden></pre>
+          </section>
+          <aside id="categoryPane" class="category-pane" aria-labelledby="categoryPaneTitle">
+            <div class="pane-header category-header">
+              <h3 id="categoryPaneTitle" data-i18n="categoryPaths">Category paths</h3>
               <button class="text-button" id="resetManualButton" type="button" hidden data-i18n="resetManual">Reset manual</button>
               <button class="text-button" id="clearSelectionButton" type="button" data-i18n="clear">Clear</button>
             </div>
-          </div>
-          <label class="category-search-label" for="categorySearch" data-i18n="pathSearchLabel">Path search</label>
-          <input id="categorySearch" class="category-search" type="search" placeholder="Search category name" data-i18n-placeholder="categorySearch">
-          <div id="categoryList" class="category-list"></div>
-          <div class="rule-builder">
-            <div class="rule-builder-header">
-              <label class="category-search-label" for="newRulePath" data-i18n="addRuleTitle">Add classification rule</label>
-              <button class="text-button" id="fillHeadingRuleButton" type="button" data-i18n="useHeading">Use heading</button>
+            <input id="categorySearch" type="search" data-i18n-aria="pathSearchLabel" data-i18n-placeholder="categorySearch">
+            <div id="categoryList" class="category-list"></div>
+            <details class="rule-builder" id="ruleBuilder">
+              <summary data-i18n="addRuleTitle">Add classification rule</summary>
+              <div class="rule-builder-row">
+                <input id="newRulePath" type="text" data-i18n-aria="newRulePathPlaceholder" data-i18n-placeholder="newRulePathPlaceholder">
+                <button class="text-button" id="fillHeadingRuleButton" type="button" data-i18n="useHeading">Use heading</button>
+              </div>
+              <div class="rule-builder-row">
+                <input id="newRuleKeywords" type="text" data-i18n-aria="newRuleKeywordsPlaceholder" data-i18n-placeholder="newRuleKeywordsPlaceholder">
+                <button class="soft" id="addRuleButton" type="button" data-i18n="addRuleButton">Add rule</button>
+              </div>
+            </details>
+            <div class="apply-bar">
+              <div id="selectedCount" aria-live="polite"></div>
+              <button class="solid" id="applyButton" type="button" disabled data-i18n="apply">Apply selected categories</button>
             </div>
-            <input id="newRulePath" class="category-search" type="text" placeholder="Level 1 / Level 2 / Level 3" data-i18n-placeholder="newRulePathPlaceholder">
-            <div class="rule-builder-row">
-              <input id="newRuleKeywords" class="category-search" type="text" placeholder="Keywords (optional)" data-i18n-placeholder="newRuleKeywordsPlaceholder">
-              <button class="secondary-button" id="addRuleButton" type="button" data-i18n="addRuleButton">Add rule</button>
-            </div>
-          </div>
-          <button class="primary-button" id="applyButton" type="button" disabled data-i18n="apply">Apply selected categories</button>
-        </aside>
-      </div>
-    </section>
+          </aside>
+        </div>
+      </section>
+    </div>
+    <dialog id="queueDialog" aria-labelledby="queueTitle"></dialog>
   </main>
-
-  </div>
+  <script src="/review-markdown.js"></script>
   <script src="/dashboard-kit.js"></script>
   <script src="/dashboard.js"></script>
   <script src="/stories.js"></script>

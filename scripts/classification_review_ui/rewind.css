@@ -33,7 +33,7 @@ button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible,.b
 .solid:hover,.primary-button:hover:not(:disabled) {background:#056056}
 #scopeButton {margin-left:auto}
 #scopeButton svg,.metrics svg {stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
-#statsPage,#reviewPage {padding:32px 0 64px}
+#statsPage {padding:32px 0 64px}
 .period-bar,.panel-top,.edition-label {justify-content:space-between; gap:12px}
 .period-bar {margin-bottom:24px}
 .date-step {gap:12px}
@@ -45,7 +45,7 @@ h1 {font-size:27px; letter-spacing:-.05em; margin:0}
 .segments button {padding:8px 21px; font-size:14px; font-weight:600; color:#627376; border-radius:9px; min-width:70px}
 .segments button[aria-pressed=true] {color:var(--green); background:white; box-shadow:0 1px 5px #123c3619}
 .overview {display:grid; grid-template-columns:minmax(0,1fr) minmax(270px,27%); gap:20px}
-.panel,.metrics article,.edition,.review-queue,.review-workspace,.empty-state {background:white; border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow); min-width:0}
+.panel,.metrics article,.edition {background:white; border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow); min-width:0}
 .metrics {display:grid; grid-template-columns:repeat(4,1fr); gap:14px; grid-column:1}
 .metrics article {padding:19px 21px}
 .metrics article div {gap:9px; color:#526568; font-size:14px; font-weight:600}
@@ -116,31 +116,6 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
 #scopeList input {flex:none; width:17px; height:17px; accent-color:var(--blue)}
 #scopeError {color:var(--red); font-size:13px}
 
-/* Review shares the home navigation, controls, surfaces and spacing. */
-.app-header {background:none; border:0; padding:0; margin-bottom:20px; min-height:42px}
-.header-actions {gap:8px}
-#updateButton {background:var(--green); color:white}
-.filter-bar {border:1px solid var(--line); border-radius:13px; padding:7px; margin-bottom:16px}
-.filter-button {border-radius:8px; font-size:14px; font-weight:600}
-.filter-button.active,.review-item.active {border-color:#aeddd5}
-.filter-button.active span {color:var(--blue); background:white}
-.review-count {background:none; height:auto; border:0; padding:6px}
-.review-count strong {color:var(--green)}
-.app-shell {gap:16px; min-height:0}
-.review-queue,.review-workspace {overflow:hidden}
-.review-list {height:calc(100dvh - 360px); min-height:340px}
-.review-item,.queue-header input,.category-search,.reason-badge {border-radius:9px}
-.review-item {padding:12px}
-.review-item-title {font-size:14px}
-.workspace-header {min-height:100px; padding:18px; gap:14px}
-.workspace-grid {height:calc(100dvh - 380px); min-height:510px}
-.category-pane {padding:0 14px 14px}
-.category-header {margin:0 -14px 12px}
-.source-content {background:#fbfcfc; font-family:inherit; font-size:14px; line-height:1.75}
-.category-row {padding:7px 5px}
-.category-row input {accent-color:var(--blue)}
-.action-message {margin:0 0 12px; border-radius:10px}
-.text-button {font-size:13px}
 @media(max-width:1080px) {
   .metrics {gap:9px}
   .metrics article {padding:15px 11px}
@@ -148,13 +123,8 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
   .overview {gap:14px; grid-template-columns:minmax(0,1fr) 250px}
   .edition {padding:20px}
   .topic-row {grid-template-columns:26px minmax(145px,1fr) 24% 75px 80px 100px; gap:10px}
-  .app-shell {grid-template-columns:245px minmax(0,1fr)}
-  .workspace-grid {grid-template-columns:minmax(0,1fr) minmax(275px,1fr)}
 }
 @media(max-width:920px) {
-  .workspace-grid {grid-template-columns:1fr; height:auto}
-  .workspace-header {display:block}
-  .reason-list {margin-top:10px; justify-content:flex-start}
   .overview {grid-template-columns:1fr}
   .edition {grid-column:1; grid-row:3; position:relative; align-items:flex-start; text-align:left; min-height:165px; padding:22px 24px; gap:6px}
   .edition-label {align-self:auto; gap:12px; margin-bottom:8px}
@@ -173,7 +143,7 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
   #scopeButton {font-size:12px; padding:6px 9px; min-height:34px}
   .tabs {order:3; width:100%; margin-top:6px; gap:22px}
   .tabs a {padding:12px 0; font-size:14px}
-  #statsPage,#reviewPage {padding:20px 0 40px}
+  #statsPage {padding:20px 0 40px}
   .period-bar {flex-direction:column; margin-bottom:16px}
   .date-step {justify-content:space-between; width:100%}
   h1 {font-size:22px}
@@ -206,16 +176,6 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
   .welcome p {font-size:14px}
   .book-art {width:115px}
   dialog {padding:20px}
-  .app-header {flex-direction:column; align-items:flex-start; gap:12px}
-  .header-actions {flex-wrap:wrap}
-  .header-actions button {font-size:12px; padding:7px 9px; min-height:35px}
-  .review-count {min-width:auto; padding:0}
-  .app-shell {display:grid; grid-template-columns:minmax(0,1fr)}
-  .review-list {height:220px; min-height:0}
-  .workspace-grid {height:auto}
-  .pane-header {padding:0 12px}
-  .category-header {flex-wrap:wrap; gap:4px}
-  .rule-builder-header {flex-wrap:wrap}
 }
 
 /* Keep the chart and topic explorer on the same scale as Agent2Topic. */

@@ -316,7 +316,7 @@ class RewindTests(unittest.TestCase):
         for route in ("/", "/review"):
             self.assertIn(b'id="statsPage"', request(route))
         for asset in ("rewind.css", "letterbox.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico",
-                      "pulse.mp3", "prism.mp3", "topic-map.js", "dashboard-kit.js", "l2t.svg"):
+                      "pulse.mp3", "prism.mp3", "topic-map.js", "dashboard-kit.js", "review-markdown.js", "l2t.svg"):
             self.assertTrue(request("/" + asset))
         scope, stats, opening = ("/api/rewind/" + key for key in ("scope", "stats", "open"))
         year = {"year": "2024"}
