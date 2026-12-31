@@ -79,21 +79,27 @@ async function initializeLocale() {
   try {
     const response = await fetch("/api/locale");
     const payload = await response.json();
-    uiLanguage = payload.language === "ko" ? "ko" : "en";
+    uiLanguage = dashboardLanguage(payload);
     csrfToken = payload.csrf_token || "";
   } catch (_error) {
-    uiLanguage = "en";
+    uiLanguage = dashboardLanguage({});
   }
-  const requested = new URLSearchParams(location.search).get("lang");
-  if (requested === "en" || requested === "ko") uiLanguage = requested;
   const language = document.getElementById("language");
   language.textContent = uiLanguage === "ko" ? "EN" : "한글";
+  language.setAttribute("aria-label", uiLanguage === "ko" ? "영어로 보기" : "Switch to Korean");
   language.onclick = () => {
     const url = new URL(location.href);
     url.searchParams.set("lang", uiLanguage === "ko" ? "en" : "ko");
+    if (!document.getElementById("statsPage").hidden) {
+      const view = document.querySelector('#display [aria-pressed="true"]');
+      if (view) url.searchParams.set("view", view.id);
+      for (const id of ["area", "depth", "measure"]) {
+        url.searchParams.set(id, document.getElementById(id).value);
+      }
+    }
     location.href = url;
   };
-  document.querySelectorAll(".mast a").forEach(a => a.search = "?lang=" + uiLanguage);
+  document.querySelectorAll(".mast a").forEach(a => a.href = localizedPath(a.pathname));
   applyStaticTranslations();
 }
 
@@ -216,6 +222,7 @@ function filteredItems() {
 async function fetchJson(url, options) {
   const requestOptions = options ? { ...options } : {};
   const headers = { ...(requestOptions.headers || {}) };
+  headers["X-Log2Topic-Language"] = uiLanguage;
   if (csrfToken) {
     headers["X-Log2Topic-Token"] = csrfToken;
   }

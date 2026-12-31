@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,6 +16,7 @@ SCRIPTS_DIR = os.path.join(ROOT_DIR, "scripts")
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
+from document_utils import ui_language_settings  # noqa: E402
 from classification_review_dashboard import (  # noqa: E402
     ClassificationReviewHandler,
     DashboardLifecycle,
@@ -51,6 +53,19 @@ RULES = """\
 
 
 class ClassificationReviewDashboardTests(unittest.TestCase):
+    @patch.dict(os.environ, {"LOG2TOPIC_LANGUAGE": "Auto"})
+    def test_dashboard_language_auto_and_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = os.path.join(directory, "settings.json")
+            for tag, expected in (("ko_KR", "ko"), ("Korean_Korea", "ko"), ("kok_IN", "en"),
+                                  ("de_DE", "en"), (None, "en")):
+                with self.subTest(tag=tag), patch("locale.getlocale", return_value=(tag, None)):
+                    self.assertEqual(ui_language_settings(settings), {"language": expected, "language_auto": True})
+            Path(settings).write_text('{"ui_language":"ko-KR"}', encoding="utf-8")
+            self.assertEqual(ui_language_settings(settings), {"language": "ko", "language_auto": False})
+            os.environ["LOG2TOPIC_LANGUAGE"] = "en"
+            self.assertEqual(ui_language_settings(settings), {"language": "en", "language_auto": False})
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.vault_dir = self.temp_dir.name

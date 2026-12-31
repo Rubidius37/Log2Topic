@@ -81,8 +81,6 @@ select {font-size:13px; padding:6px 10px; min-height:34px}
 .edition h2 {line-height:1.3; letter-spacing:-.045em; word-break:keep-all; text-wrap:balance}
 .edition p {font-size:14px; color:#87583d; margin-bottom:auto; max-width:235px; line-height:1.65; word-break:keep-all; text-wrap:balance}
 .edition .solid {background:#9d4627; margin-top:8px}
-#archive {display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:5px; font-size:12px; margin-top:12px}
-#archive button {text-decoration:underline; text-underline-offset:3px; font-weight:600}
 .welcome {grid-column:1; grid-row:1 / span 2; text-align:center; min-height:420px; display:grid; align-content:center; justify-items:center; gap:15px}
 .book-art {width:175px}
 .welcome h2 {font-size:24px; word-break:keep-all}
@@ -160,7 +158,7 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
   .overview {grid-template-columns:1fr}
   .edition {grid-column:1; grid-row:3; position:relative; align-items:flex-start; text-align:left; min-height:165px; padding:22px 24px; gap:6px}
   .edition-label {align-self:auto; gap:12px; margin-bottom:8px}
-  .edition p,.edition h2,#archive {max-width:66%}
+  .edition p,.edition h2 {max-width:66%}
   .letter {position:absolute; right:1%; top:50%; transform:translateY(-50%); width:32%; max-height:152px; margin:0}
   .metrics article {padding:16px}
   .topic-row {grid-template-columns:24px minmax(140px,1fr) 15% 76px 74px 94px}
@@ -245,7 +243,7 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
 #topicMap {position:relative;height:var(--height);min-width:0}
 #directory {max-height:var(--height);overflow:auto;padding:0 14px 12px;align-self:start}
 #directory h3 {font-size:14px;border-bottom:1px solid var(--line);position:sticky;top:0;margin:0 0 6px;padding:16px 4px;background:white;z-index:1}
-.topic-index {display:flex;align-items:center;gap:9px;width:100%;font-size:13px;font-weight:600;border-radius:8px;padding:10px 5px;text-align:left}
+.topic-index {display:flex;align-items:center;gap:9px;width:100%;font-size:13px;font-weight:600;border-radius:8px;padding:8px 5px;text-align:left}
 .topic-index-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .topic-index small {color:var(--text-muted);font-weight:500}
 .topic-index b {margin-left:auto;color:#415d60}
@@ -259,7 +257,8 @@ dialog input:not([type=checkbox]) {border-radius:9px; padding:10px 13px; width:1
 .topic-tile .topic-badge {width:clamp(24px,3vw,43px);height:auto;aspect-ratio:1;max-width:94%;max-height:94%}
 .topic-tile.tiny {padding:0;gap:0}
 .tile-name,.tile-parent {overflow:hidden;max-width:100%;overflow-wrap:anywhere;-webkit-line-clamp:2;-webkit-box-orient:vertical;display:-webkit-box}
-.tile-name {font-size:14px;letter-spacing:-.04em}
+.tile-name {font-size:14px;letter-spacing:-.04em;flex-shrink:0}
+.topic-tile:not(.roomy) .tile-share {flex-shrink:0}
 .tile-share {color:var(--ink);font-size:14px}
 .tile-share small {font-size:12px;margin-left:6px;font-weight:550}
 .topic-tile.roomy {padding:18px 20px;align-items:flex-start;text-align:left;gap:9px}

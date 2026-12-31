@@ -1,5 +1,6 @@
 """Shared document paths, links, images, dates, and generated-file cleanup."""
 
+import locale
 import os
 import re
 from datetime import date
@@ -14,8 +15,7 @@ AUTO_GENERATED_SUBJECT = "<!-- AUTO-GENERATED: Log2Topic hierarchical subject. -
 AUTO_GENERATED_REVIEW = "<!-- AUTO-GENERATED: Log2Topic hierarchical review. -->"
 
 
-def resolve_document_language(settings_path=None):
-    """Return 'en' when English is explicitly configured, otherwise 'ko'."""
+def _language_preference(settings_path):
     requested = os.environ.get("LOG2TOPIC_LANGUAGE", "Auto")
     if settings_path is None:
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +30,26 @@ def resolve_document_language(settings_path=None):
                 requested = str(data.get("ui_language", requested))
         except Exception:
             pass
-    if requested.casefold() in {"en", "en-us"}:
+    return requested
+
+
+def ui_language_settings(settings_path=None):
+    """Return the configured UI language or a system fallback for non-browser clients."""
+    requested = _language_preference(settings_path).strip().casefold()
+    auto = requested in {"", "auto"}
+    if auto:
+        requested = (locale.getlocale()[0] or "").casefold()
+    primary = requested.replace("-", "_").split("_")[0].split(".")[0]
+    return {"language": "ko" if primary in {"ko", "korean"} else "en", "language_auto": auto}
+
+
+def resolve_ui_language(settings_path=None):
+    return ui_language_settings(settings_path)["language"]
+
+
+def resolve_document_language(settings_path=None):
+    """Return 'en' when English is explicitly configured, otherwise 'ko'."""
+    if _language_preference(settings_path).casefold() in {"en", "en-us"}:
         return "en"
     return "ko"
 

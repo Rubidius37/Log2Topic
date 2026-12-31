@@ -1,6 +1,5 @@
 import argparse
 import json
-import locale
 import os
 import re
 import secrets
@@ -52,7 +51,7 @@ from process_lock import (
     delegated_lock_environment,
 )
 from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir, WORKSPACE_ENV_VAR
-from document_utils import validate_category_name
+from document_utils import resolve_ui_language, ui_language_settings, validate_category_name
 
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -68,26 +67,8 @@ DASHBOARD_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
 CATEGORY_LINE_RE = re.compile(r"^(Category|분류)\s*:", re.IGNORECASE)
 CLASSIFICATION_LOCK = threading.Lock()
 DASHBOARD_CLOSE_GRACE_SECONDS = 3.0
-TRAY_SETTINGS_PATH = os.path.join(SCRIPT_DIR, ".runtime", "tray_settings.json")
 DASHBOARD_CSRF_TOKEN = secrets.token_urlsafe(24)
 ALLOWED_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
-
-
-def resolve_ui_language(settings_path=TRAY_SETTINGS_PATH):
-    requested = os.environ.get("LOG2TOPIC_LANGUAGE", "Auto")
-    try:
-        with open(settings_path, "r", encoding="utf-8") as file_obj:
-            value = json.load(file_obj)
-        if requested.casefold() == "auto" and isinstance(value, dict):
-            requested = str(value.get("ui_language", requested))
-    except (FileNotFoundError, OSError, json.JSONDecodeError):
-        pass
-    if requested.casefold() in {"ko", "ko-kr"}:
-        return "ko"
-    if requested.casefold() in {"en", "en-us"}:
-        return "en"
-    system_locale = locale.getlocale()[0] or ""
-    return "ko" if system_locale.casefold().startswith("ko") else "en"
 
 
 ERROR_TRANSLATIONS = {
@@ -128,8 +109,8 @@ ERROR_TRANSLATIONS = {
 }
 
 
-def localize_message(message):
-    if resolve_ui_language() == "ko":
+def localize_message(message, language=None):
+    if (language or resolve_ui_language()) == "ko":
         return message
     if message in ERROR_TRANSLATIONS:
         return ERROR_TRANSLATIONS[message]
@@ -875,9 +856,13 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+    def ui_language(self):
+        language = self.headers.get("X-Log2Topic-Language")
+        return language if language in ("ko", "en") else resolve_ui_language()
+
     def send_error_json(self, error):
         self.send_json(
-            {"status": "error", "message": localize_message(error.message), **error.details},
+            {"status": "error", "message": localize_message(error.message, self.ui_language()), **error.details},
             error.status,
         )
 
@@ -969,12 +954,14 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 depth = int(params.get("depth", "5"))
                 return rewind.dashboard_stats(vault, state, period, today=today, depth=depth)
             if (path in {"/api/rewind/open", "/api/rewind/play", "/api/rewind/export"} and write
-                    and params.keys() in ({"year"}, {"year", "language"})):
+                    and "year" in params and params.keys() <= {"year", "language", "auto_language"}):
                 period = Period.parse(params["year"])
                 if len(period.months) != 12:
                     raise ValueError
-                language = params.get("language", resolve_ui_language())
-                if language not in ("en", "ko"):
+                settings = ui_language_settings()
+                language = params.get("language", settings["language"])
+                auto = params.get("auto_language", "language" not in params and settings["language_auto"])
+                if language not in ("en", "ko") or type(auto) is not bool:
                     raise ValueError
                 if (path == "/api/rewind/export"
                         and rewind.edition_state(state, period.label, today=today)["status"] != "opened"):
@@ -983,7 +970,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                                         player=path in {"/api/rewind/play", "/api/rewind/export"})
                 if path == "/api/rewind/export" and not result["stories"]:
                     raise rewind.ScopeError("No stories available.")
-                return dict(result, theme=rewind_export.theme(result), language=language)
+                return dict(result, theme=rewind_export.theme(result), language=language, auto_language=auto)
             raise ValueError
         except rewind.EditionLocked as exc:
             raise ReviewError(str(exc), HTTPStatus.FORBIDDEN, {"code": "locked"}) from None
@@ -1006,7 +993,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 self.send_static(os.path.join(SCRIPT_DIR, "..", "assets", "log2topic.ico"), "image/x-icon")
             elif path in {"/rewind.mp3", "/prism.mp3", "/pulse.mp3"}:
                 self.send_static(path[1:], "audio/mpeg")
-            elif path in {"/dashboard.css", "/rewind.css", "/stories.css"}:
+            elif path in {"/dashboard.css", "/rewind.css", "/stories.css", "/letterbox.css"}:
                 self.send_static(path[1:], "text/css; charset=utf-8")
             elif path in {"/dashboard.js", "/dashboard-kit.js", "/topic-map.js", "/rewind.js", "/stories.js"}:
                 self.send_static(path[1:], "text/javascript; charset=utf-8")
@@ -1024,7 +1011,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 )
                 self.send_json({"categories": build_category_list(tree)})
             elif path == "/api/locale":
-                self.send_json({"language": resolve_ui_language(), "csrf_token": self.csrf_token()})
+                self.send_json({**ui_language_settings(), "csrf_token": self.csrf_token()})
             elif path == "/api/session/watch":
                 values = urllib.parse.parse_qs(parsed.query).get("session_id", [])
                 session_id = self.validate_dashboard_session_id(values[0] if len(values) == 1 else None)
@@ -1148,7 +1135,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 self.send_json({
                     "status": "success",
                     "regenerated": True,
-                    "message": localize_message("로컬 문서를 갱신했습니다."),
+                    "message": localize_message("로컬 문서를 갱신했습니다.", self.ui_language()),
                 })
                 return
             if not rebuild["ok"]:
@@ -1162,7 +1149,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                         "status": "error",
                         "saved": True,
                         "regenerated": False,
-                        "message": localize_message(err_msg),
+                        "message": localize_message(err_msg, self.ui_language()),
                         "details": rebuild["output"],
                         **edit_result,
                     },
@@ -1182,7 +1169,7 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                     "status": "success",
                     "saved": True,
                     "regenerated": True,
-                    "message": localize_message(ok_msg),
+                    "message": localize_message(ok_msg, self.ui_language()),
                     "remaining": len(remaining),
                     **edit_result,
                 }

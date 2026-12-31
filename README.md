@@ -98,7 +98,7 @@ In Obsidian, choose **Open folder as vault** and select the `Workspace/` directo
 
 <img src="assets/log2topic-tray-menu-en.png" alt="Log2Topic tray menu" width="338">
 
-  The tray UI and review dashboard automatically follow your OS display language, or you can explicitly select `System default`, `English`, or `한국어` under `Automation and sync settings...`.
+  The tray follows your system language. The dashboard follows your browser. Choose `English` or `한국어` under `Automation and sync settings...` to set a default for both.
 
   > **Verify or Build from Source (No Unsigned Binary Required)**: `Log2Topic.exe` is compiled from a single C# source file (`app/Log2Topic.cs`) using the built-in Windows .NET Framework compiler. You can delete `Log2Topic.exe` and rebuild it yourself in 1 second with `.\scripts\build_windows_app.ps1 -SkipRuntimeDownload`, or run the batch/PowerShell scripts directly (`.\scripts\run_local.bat`, `.\Log2Topic.bat`) without any `.exe`.
 
@@ -132,12 +132,21 @@ In Obsidian, choose **Open folder as vault** and select the `Workspace/` directo
 - **Universal Markdown Compatibility**: Standard relative links, CommonMark link/image titles, parenthesized paths, and per-document asset folders work across Obsidian, VS Code, Typora, and GitHub
 - **Optional External Sync**: Sync daily logs, subject notes, and topic reviews to **Notion** (with **Cloudinary** image caching and static SVG security validation) only when needed
 
-## Rewind privacy settings
+## Dashboard and Rewind
 
 Choose **Open dashboard** in the tray or run `python log2topic.py dashboard`. From the application folder you can use `.\l2t.bat dashboard` on Windows or `sh ./l2t.sh dashboard` on Linux. `view` is an alias for `dashboard` and `recap --period 2024` is shorthand for `rewind stats --period 2024`. Use `--port 0` to choose an available port.
-The home page shows monthly, quarterly and yearly statistics. **Classification Review** opens the review queue.
-Rewind starts with no eligible records. Choose **Topic scope** to opt in to topics from your local rules.
-Use Heatmap, Cards or List. Tile area uses primary records, so a record contributes once. Switch to active days to count each topic separately. Select a topic to filter the chart or a month to explore its days.
+
+![Year view with activity, the letterbox and a topic heatmap using fictional entries](assets/dashboard-en.png)
+
+- **Topic scope** controls which records appear. Update local documents and select topics to get started. The initial selection is empty.
+- **Dashboard** shows records, active days, topics and your longest streak. Choose a month, quarter or year. Select a topic in Heatmap, Cards or List to filter the chart. Select a month to see its days.
+- **Heatmap** sizes tiles by primary records, counting each entry once. Switch to active days to count a day separately for every topic you recorded.
+- **Classification Review** opens your review queue.
+- **Year-end letters** collects the editions you have opened. Choose a year to replay it with your current permissions. A small December reminder gives way to a sealed envelope when a new Rewind is ready.
+
+The dashboard and Rewind use Korean when it is your browser's first preferred language and English otherwise. Use **한글** or **EN** to switch, or open the dashboard with `?lang=en` or `?lang=ko`. In automatic mode, a newly saved private Rewind HTML file follows the browser that opens it. A manual selection stays with the file. Your topics and notes retain their original text.
+
+### Rewind privacy settings
 
 ```sh
 python log2topic.py rewind include --topic "Projects/Sample Project"
@@ -177,6 +186,9 @@ An edition with stories can then be replayed any day. Only the year and opening 
 Replays use current permissions and records. Empty results and older command previews do not count as openings.
 
 Select an available envelope or **Open Rewind** to unfold the letter and reveal your year.
+
+![A new Rewind with previous years still available](assets/rewind-ready-en.png)
+
 In a saved HTML file, press the seal to begin. Skip the introduction or use the device's reduced
 motion setting to go straight to the calendar.
 
@@ -201,7 +213,7 @@ Use `--limit 3` for a shorter selection. A sparse year can produce fewer stories
 
 The command checks prior eligible journals to spot newly recorded topics under the current rules.
 It prints local JSON without excerpts, file names or Source IDs.
-Omit `--language` to use the document language.
+Omit `--language` to use the configured language or, in automatic mode, the system language. Languages other than Korean use English.
 
 ## How It Compares
 

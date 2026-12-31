@@ -14,7 +14,7 @@ import hierarchical_classifier as hc
 import rewind_stats
 import rewind_stories
 from atomic_io import atomic_write_json
-from document_utils import is_prefix, resolve_document_language, source_date_key, validate_category_name
+from document_utils import is_prefix, resolve_ui_language, source_date_key, validate_category_name
 from process_lock import LOCK_BUSY_EXIT_CODE, ProcessLockUnavailable, VaultProcessLock, get_vault_lock_path
 from workspace_paths import resolve_workspace_dir, resolve_workspace_state_dir
 
@@ -305,7 +305,7 @@ def stories(vault, state, period, *, today=None, limit=10, language=None, player
     edition = edition_state(state, period.label, today=today)
     if edition["status"] == "locked":
         raise EditionLocked(f"Rewind is sealed until {edition['available_on']}.")
-    language = language or resolve_document_language()
+    language = language or resolve_ui_language()
 
     def select():
         # Discovery uses earlier topics. Later years must never influence a replay.
@@ -366,7 +366,7 @@ def _parse(argv):
     stories.add_argument("--period", required=True, metavar="YYYY", help="Calendar year.")
     stories.add_argument("--limit", type=int, choices=range(1, 11), default=10,
                          help="Maximum number of stories. Sparse years may yield fewer.")
-    stories.add_argument("--language", choices=("ko", "en"), help="Override the document language.")
+    stories.add_argument("--language", choices=("ko", "en"), help="Override the configured or system language.")
     sub.add_parser("disable", help="Clear all inclusions while retaining exclusions.")
     for action, help_text in (("include", "Include a topic and its descendants."),
                               ("exclude", "Exclude a topic subtree, journal file or Source ID."),

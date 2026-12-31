@@ -315,7 +315,7 @@ class RewindTests(unittest.TestCase):
 
         for route in ("/", "/review"):
             self.assertIn(b'id="statsPage"', request(route))
-        for asset in ("rewind.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico",
+        for asset in ("rewind.css", "letterbox.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico",
                       "pulse.mp3", "prism.mp3", "topic-map.js", "dashboard-kit.js", "l2t.svg"):
             self.assertTrue(request("/" + asset))
         scope, stats, opening = ("/api/rewind/" + key for key in ("scope", "stats", "open"))
@@ -349,6 +349,7 @@ class RewindTests(unittest.TestCase):
             export = "/api/rewind/export"
             request(export, year, 403)
             request(opening, dict(year, language="invalid"), 400)
+            request(play, dict(year, language="ko", auto_language="yes"), 400)
             self.assertFalse(self.policy.with_name("rewind-opened.json").exists())
             self.assertEqual(request(opening, year)["stories"][0]["kind"], "first_page")
             clock.today.return_value = date(2025, 1, 1)
@@ -359,6 +360,9 @@ class RewindTests(unittest.TestCase):
             self.assertNotIn("book_pages", opened)
             request(export, year, 403, token=False)
             page = request(export, dict(year, language="ko")).decode()
+            self.assertIn('"auto_language":false', page)
+            automatic = request(play, dict(year, language="ko", auto_language=True)).decode()
+            self.assertIn('"auto_language":true', automatic)
             self.assertEqual(request(play, dict(year, language="ko")).decode(), page)
             self.assertIn('id="ticks"', page)
             self.assertIn('id="shelf"', page)

@@ -72,7 +72,11 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
     if (!width || !height) return;
     layoutTopicMap(plots.filter(g=>g.count>0),0,0,width,height,tile);
     for (const b of map.children) {
-      if (b.scrollHeight>b.clientHeight+1 || b.scrollWidth>b.clientWidth+1) {
+      const overflows = () => b.scrollHeight > b.clientHeight + 1 || b.scrollWidth > b.clientWidth + 1;
+      // Keep the topic readable before falling back to just the icon on tiny tiles.
+      if (overflows()) b.querySelector(".tile-spark")?.remove();
+      if (overflows()) b.querySelector(".tile-share")?.remove();
+      if (overflows()) {
         b.classList.add("tiny");
         b.replaceChildren(b.firstChild);
       }

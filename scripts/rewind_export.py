@@ -12,4 +12,4 @@ def theme(result):
 def render(result, assets):
     music = (assets / (theme(result) + ".mp3")).read_bytes()
     return render_player(result, assets, product="Log2Topic", language=result["language"],
-                         music=music, track=theme(result).title())
+                         music=music, track=theme(result).title(), auto_language=result.get("auto_language", False))

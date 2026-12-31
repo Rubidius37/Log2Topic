@@ -48,7 +48,7 @@ async function startRewind() {
   const ko = uiLanguage === "ko";
   const pad = n => String(n).padStart(2, "0");
   const num = n => n.toLocaleString(uiLanguage);
-  const unit = (n, key) => num(n) + (ko ? "" : " ") + t(key);
+  const unit = (n, key) => num(n) + (ko ? "" : " ") + (!ko && n === 1 ? t(key).slice(0, -1) : t(key));
   const months = Array.from({length: 12}, (_, i) => ko ? (i + 1) + "월" :
     new Intl.DateTimeFormat("en", {month: "long"}).format(new Date(2020, i, 1)));
   function node(tag, name, value) {
@@ -214,7 +214,7 @@ async function startRewind() {
       const response = await fetch("/api/rewind/play", {
         method:"POST", signal,
         headers: {"Content-Type":"application/json", "X-Log2Topic-Token": csrfToken},
-        body:JSON.stringify({year, language:uiLanguage})
+        body:JSON.stringify({year, language:uiLanguage, auto_language:languageAutomatic && !languageOverride()})
       });
       if (!response.ok) {
         const error = new Error();
@@ -398,7 +398,18 @@ async function startRewind() {
   el("statsNav").setAttribute("aria-current", "page");
   el("statsPage").hidden = false;
   document.title = "Log2Topic · " + t("statistics");
-  const initial = new URLSearchParams(location.search).get("period");
+  const url = new URL(location.href);
+  const initial = url.searchParams.get("period");
+  // Restore only known display choices after changing language. Keep record names out of the URL.
+  const view = url.searchParams.get("view");
+  if (["mapView", "cardView", "listView"].includes(view)) board.view(view);
+  url.searchParams.delete("view");
+  for (const id of ["area", "depth", "measure"]) {
+    const value = url.searchParams.get(id);
+    if ([...el(id).options].some(o => o.value === value)) el(id).value = value;
+    url.searchParams.delete(id);
+  }
+  history.replaceState(null, "", url);
   if (/^(?!0000)[0-9]{4}(-(0[1-9]|1[0-2]|Q[1-4]))?$/.test(initial)) {
     interval = initial.length === 4 ? "year" : initial.includes("-Q") ? "quarter" : "month";
     period = initial;
