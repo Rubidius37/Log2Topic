@@ -24,6 +24,9 @@ function playRewind(data) {
   const pad = (n) => String(n).padStart(2, "0");
   const range = (n, fn) => Array.from({ length: n }, (_, i) => fn(i)).join("");
   const product = a ? "a2t" : "l2t";
+  const kindName = data.grouped ? t("그룹", "Groups") : a ? t("프로젝트", "Projects") : t("주제", "Topics");
+  const style = path => data.grouped && data.topic_labels?.[path];
+  const fullName = path => style(path) ? (style(path).name || t("미분류", "Ungrouped")) : path;
   const marks = new Map();
   for (const path of [...data.stories.flatMap((s) => s.topics), ...(data.leaders || []).map((x) => x.topic)]) {
     const leaf = path.split("/").pop();
@@ -31,6 +34,7 @@ function playRewind(data) {
     marks.get(leaf).add(path);
   }
   function name(path) {
+    if (style(path)) return fullName(path);
     const leaf = path.split("/").pop();
     return marks.get(leaf)?.size > 1 ? path : leaf;
   }
@@ -46,7 +50,7 @@ function playRewind(data) {
     el.setAttribute("aria-label", text);
   }
   function icon(host, topic) {
-    if (topic) g.mark(host, g.identity(topic));
+    if (topic) g.mark(host, style(topic) || g.identity(topic));
     else {
       const svg = $("header svg").cloneNode(true);
       svg.removeAttribute("id");
@@ -66,7 +70,8 @@ function playRewind(data) {
   );
   $("#logo").setAttribute("fill", a ? "#315cf4" : "#00786b");
   $("#date").textContent = data.period + t(" · 12월 20일까지", " · Through Dec 20");
-  const topicCount = number(data.topic_count) + (a
+  const topicCount = number(data.topic_count) + (data.grouped
+    ? t("개 그룹", data.topic_count === 1 ? " group" : " groups") : a
     ? t("개 프로젝트", data.topic_count === 1 ? " project" : " projects")
     : t("개 주제", data.topic_count === 1 ? " topic" : " topics"));
   const pages = [];
@@ -261,7 +266,7 @@ function playRewind(data) {
   function shelf() {
     const books = data.leaders || [];
     if (!books.length) return;
-    const title = a
+    const title = data.grouped ? t("가장 자주 찾은 그룹", "Your most visited groups") : a
       ? t("가장 자주 찾은 프로젝트", "Your most visited projects")
       : t("자꾸만 펼쳐 본 주제들", "Topics you kept opening");
     const colors = [
@@ -354,7 +359,7 @@ function playRewind(data) {
         v.setAttribute("aria-pressed", index === i);
         volumes[i].setAttribute("aria-pressed", index === i);
       });
-      const path = item.topic.split("/");
+      const path = fullName(item.topic).split("/");
       const heading = name(item.topic);
       const series = "VOL. " + pad(index + 1) + "   /   " + data.period;
       front.replaceChildren();
@@ -365,7 +370,9 @@ function playRewind(data) {
       add(liner, "small", "", series);
       icon(liner, item.topic);
       add(liner, "h3", "", path.at(-1));
-      add(liner, "p", "", path.slice(0, -1).join(" / "));
+      const pick = item.representative;
+      const summary = pick ? pick.topic + " · " + days(pick.active_days) : path.slice(0, -1).join(" / ");
+      add(liner, "p", "", summary).title = summary;
       add(liner, "strong", "", days(item.active_days));
       add(liner, "span", "", records(item.record_count));
       right.replaceChildren();
@@ -374,7 +381,7 @@ function playRewind(data) {
       add(head, "small", "", data.period + "  ✳  " + pad(index + 1));
       const list = add(right, "ol", "lines");
       list.tabIndex = 0;
-      list.setAttribute("aria-label", item.topic);
+      list.setAttribute("aria-label", fullName(item.topic));
       for (const [j, part] of parts.entries()) {
         const row = add(list, "li", "");
         row.style.setProperty("--order", Math.min(j, 4));
@@ -386,11 +393,14 @@ function playRewind(data) {
         } else {
           add(row, "b", "", dates + "   " + weekdays[new Date(part.start).getUTCDay()]);
           const others = part.alongside.map(p => p.split("/").pop());
-          if (others.length) add(row, "small", "", t("같은 날  ", "Also that day  ") + others.join(" · "));
+          if (others.length) {
+            const prefix = data.grouped ? "" : t("같은 날  ", "Also that day  ");
+            add(row, "small", "", prefix + others.join(" · ")).title = part.alongside.join(" · ");
+          }
         }
         add(row, "strong", "", records(part.records));
       }
-      if (!parts.length) add(list, "li", "", item.topic + " · " + records(item.record_count));
+      if (!parts.length) add(list, "li", "", fullName(item.topic) + " · " + records(item.record_count));
       const foot = add(right, "div", "chapter-foot");
       add(foot, "span", "", a ? t("기록 수 순", "By record count") : t("날짜순", "By date"));
       const pagination = add(foot, "div", "pagination");
@@ -472,7 +482,7 @@ function playRewind(data) {
     books.forEach((item, i) => {
       const button = all(".spine")[i];
       button.onclick = () => read(i);
-      label(button, item.topic + " · " + days(item.active_days));
+      label(button, fullName(item.topic) + " · " + days(item.active_days));
     });
     const pull = () => read(0);
     register(shelf, title, t("한 권 골라 펼치기", "Choose a book"), pull, pull, reset);
@@ -517,7 +527,7 @@ function playRewind(data) {
     $(".back .serial").textContent = path
       ? days(e.active_days) + " · " + records(e.record_count)
       : e.start + " → " + e.end;
-    $(".tagline").textContent = (path ? path + " · " : "") + e.start + " → " + e.end;
+    $(".tagline").textContent = (path ? fullName(path) + " · " : "") + e.start + " → " + e.end;
     b.onclick = () => b.setAttribute("aria-pressed", true);
     const turn = () => b.click();
     register($("#run"), title, flip, turn, turn, () => b.setAttribute("aria-pressed", false));
@@ -546,7 +556,7 @@ function playRewind(data) {
     function tile(path, index) {
       const button = add(object, "button", "tile");
       button.style.setProperty("--index", index);
-      label(button, path);
+      label(button, fullName(path));
       icon(add(button, "span", "symbol"), path);
       add(button, "b", "", name(path));
       return button;
@@ -618,7 +628,7 @@ function playRewind(data) {
         b.querySelector("b").textContent = on ? subjectName : when;
         detail.textContent = on
           ? opening
-            ? t("첫날 기록한 대표 주제 " + e.primary_topics + "개 중 하나", "One of " + e.primary_topics + " primary topics on day one")
+            ? t("첫날 기록한 대표 " + kindName + " " + e.primary_topics + "개 중 하나", "One of " + e.primary_topics + (data.grouped ? " groups on day one" : " primary topics on day one"))
             : t(short(when) + " 첫 등장", "First seen " + short(when)) + (e.count ? " · " + records(e.count) : "")
           : t("이 날짜에 어떤 기록이 있었을까요?", "What did you record that day?");
       });
@@ -628,7 +638,7 @@ function playRewind(data) {
           ? t("올해의 첫 페이지", "The first page")
           : a
             ? t("올해 뒤늦게 등장한 프로젝트", "A late arrival")
-            : t("새롭게 만난 주제", "A new discovery"),
+            : t(data.grouped ? "새롭게 만난 그룹" : "새롭게 만난 주제", "A new discovery"),
         hint,
         action,
       );
@@ -636,7 +646,7 @@ function playRewind(data) {
       const interest = kind === "interest";
       const title = interest
         ? t("올해의 관심사", "A recurring interest")
-        : t("나의 기록 지도", "Your topic map");
+        : t("나의 기록 지도", data.grouped ? "Your group map" : "Your topic map");
       const hint = t("레코드를 눌러 펼치기", "Spin the record");
       const sound = add(object, "div", "soundwave");
       sound.setAttribute("aria-hidden", "true");
@@ -653,7 +663,7 @@ function playRewind(data) {
       const stat = add(disc, "strong", "");
       const track = add(disc, "span", "single");
       add(track, "b", "", interest ? Math.round(100 * e.active_days / e.total_days) + "%" : number(e.topic_count));
-      add(track, "small", "", interest ? t("전체 기록일 중", "of active days") : t("전체 주제", "total topics"));
+      add(track, "small", "", interest ? t("전체 기록일 중", "of active days") : t("전체 " + kindName, data.grouped ? "total groups" : "total topics"));
       const action = flip(disc, 460, (on) => {
         stat.textContent = interest
           ? on
@@ -663,9 +673,9 @@ function playRewind(data) {
             ? number(e.root_count)
             : number(e.topic_count);
         detail.textContent = interest
-          ? (on ? days(e.active_days) + " / " + days(e.total_days) + " · " : "") + subject
+          ? (on ? days(e.active_days) + " / " + days(e.total_days) + " · " : "") + fullName(subject)
           : on
-            ? t(
+            ? data.grouped ? topicCount + " · " + days(e.shared_days) + t("에 여러 그룹 기록", " with multiple groups") : t(
                 "상위 분류 " + e.root_count + "개 · 여러 주제를 기록한 날 " + days(e.shared_days),
                 e.root_count + (e.root_count === 1 ? " category · " : " categories · ") + days(e.shared_days) + " with multiple topics",
               )
@@ -681,7 +691,7 @@ function playRewind(data) {
         b.onclick = () => {
           if (b.getAttribute("aria-pressed") === "true") return;
           b.setAttribute("aria-pressed", true);
-          detail.textContent = path + (e.active_days ? " · " + days(e.active_days[i]) : "");
+          detail.textContent = fullName(path) + (e.active_days ? " · " + days(e.active_days[i]) : "");
           if (buttons.every((x) => x.getAttribute("aria-pressed") === "true")) {
             page.classList.add("joined");
             revealAt(page, 550, () => {
@@ -786,7 +796,7 @@ function playRewind(data) {
       const hint = t("필름을 눌러 날짜 보기", "Develop the film");
       label(b, hint);
       const action = flip(b, 750, (on) => {
-        detail.textContent = !on ? subject : subject + " · " + (memory
+        detail.textContent = !on ? fullName(subject) : fullName(subject) + " · " + (memory
           ? t("첫 기록부터 마지막까지 " + days(gap), days(gap) + " from first to last")
           : t(days(gap) + " 동안 기록이 없다가 다시 등장했어요", days(gap) + " without a note"));
         middle.textContent = on ? days(gap) : "?";
@@ -845,7 +855,7 @@ function playRewind(data) {
       });
       detail.textContent = signature
         ? t("기록한 날이 가장 많은 활동", "Most days with this activity")
-        : subject;
+        : fullName(subject);
       const question = detail.textContent;
       reset = () => {
         clearVerdict();
@@ -879,10 +889,10 @@ function playRewind(data) {
         tag.style.setProperty("--lag", 550 + i * 160 + "ms");
         icon(tag, path);
         add(tag, "b", "", name(path));
-        tag.title = path;
+        tag.title = fullName(path);
       }
       const result = agenda
-        ? note + " · " + (a ? t("프로젝트", "Projects") : t("주제", "Topics")) +
+        ? note + " · " + kindName +
           (amount > samples.length ? t(" " + amount + "개 중 " + samples.length + "개", " · " + samples.length + " of " + amount) : "")
         : subjectName + " · " + t("각각 이틀 이상 기록한 하위 주제", "Subtopics on two or more days");
       const hint = t("배지를 눌러 펼치기", "Open the badge");
@@ -892,8 +902,8 @@ function playRewind(data) {
         detail.textContent = on
           ? result
           : agenda
-            ? t("이날 기록한 " + (a ? "프로젝트" : "주제") + " 수", "How many on this day?")
-            : subject;
+            ? t("이날 기록한 " + kindName + " 수", "How many on this day?")
+            : fullName(subject);
       });
       finish("badge", title, hint, action);
     }
@@ -924,7 +934,7 @@ function playRewind(data) {
     const row = add(logos, "div", "line-item");
     row.style.setProperty("--lag", 1.19 + .15 * i + "s");
     icon(row, item.topic);
-    add(row, "b", "", name(item.topic)).title = item.topic;
+    add(row, "b", "", name(item.topic)).title = fullName(item.topic);
     add(row, "span", "", days(item.active_days));
   }
   add(receipt, "small", "until", $("#date").textContent);

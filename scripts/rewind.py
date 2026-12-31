@@ -11,6 +11,7 @@ import re
 import sys
 
 import hierarchical_classifier as hc
+import rewind_groups
 import rewind_stats
 import rewind_stories
 from atomic_io import atomic_write_json
@@ -250,10 +251,50 @@ def eligible_records(vault, state, *, today=None):
         return sorted(rows, key=lambda r: (r["date"], r["source_id"]))
 
 
-def statistics(vault, state, period, *, today=None, depth=hc.CATEGORY_LEVELS, limit=None):
-    today = today or date.today()
+def _groups(state):
+    path = _local(state / ".runtime" / "rewind-groups.json")
+    try:
+        return rewind_groups.validate(json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique))
+    except FileNotFoundError:
+        return rewind_groups.empty()
+    except (ValueError, TypeError, RecursionError):
+        raise ScopeError("Cannot verify local Rewind groups.") from None
+
+
+def dashboard_groups(vault, state, *, today):
+    with _verified_records(vault, state, today=today) as rows:
+        policy = _read_policy(state / ".runtime" / "rewind.json")
+        return rewind_groups.preferences(_groups(state), rows, policy)
+
+
+def save_dashboard_groups(vault, state, body, *, today):
+    _local(Path(get_vault_lock_path(vault)))
+    with VaultProcessLock(vault, "rewind-groups"):
+        with _verified_records(vault, state, today=today) as rows:
+            policy = _read_policy(state / ".runtime" / "rewind.json")
+            updated = rewind_groups.replace(_groups(state), body, rows, policy)
+        atomic_write_json(_local(state / ".runtime" / "rewind-groups.json"), updated)
+    return dict(saved=True)
+
+
+@contextmanager
+def _projection(state, language):
+    config = _groups(state)
+    yield rewind_groups.Projection(config, language or resolve_ui_language())
+    if _groups(state) != config:
+        raise rewind_groups.Conflict("Rewind groups changed. Retry the command.")
+
+
+def _statistics(vault, state, period, *, today, depth, limit=None, view=None, group=None, project=None, language=None):
     with _verified_records(vault, state, today=today, months=period.months) as rows:
-        return rewind_stats.summarize(period, rows, today=today, depth=depth, limit=limit)
+        with _projection(state, language) as mapping:
+            return mapping.statistics(period, rows, today=today, depth=depth, limit=limit,
+                                      view=view, group=group, project=project)
+
+
+def statistics(vault, state, period, *, today=None, depth=hc.CATEGORY_LEVELS, limit=None, view=None):
+    stats, _ = _statistics(vault, state, period, today=today or date.today(), depth=depth, limit=limit, view=view)
+    return stats
 
 
 def _openings(state):
@@ -287,15 +328,16 @@ def edition_state(state, year, *, today=None):
                 opened_years=sorted((y for y, d in opened.items() if d <= today.isoformat()), reverse=True))
 
 
-def dashboard_stats(vault, state, period, *, today, depth):
-    stats = statistics(vault, state, period, today=today, depth=depth)
+def dashboard_stats(vault, state, period, *, today, depth, view=None, group=None, project=None, language=None):
+    stats, grouping = _statistics(vault, state, period, today=today, depth=depth, view=view,
+                                  group=group, project=project, language=language)
     enabled = bool(_read_policy(state / ".runtime" / "rewind.json")["include"])
     try:
         edition = edition_state(state, period.label[:4], today=today)
     except (ScopeError, OSError):
         # A broken opening history must fail closed without taking statistics offline.
         edition = dict(year=period.label[:4], status="unavailable", opened_years=[])
-    return dict(stats=stats, enabled=enabled, today=today.isoformat(), edition=edition)
+    return dict(stats=stats, enabled=enabled, today=today.isoformat(), edition=edition, grouping=grouping)
 
 
 def stories(vault, state, period, *, today=None, limit=10, language=None, player=False):
@@ -311,7 +353,13 @@ def stories(vault, state, period, *, today=None, limit=10, language=None, player
         # Discovery uses earlier topics. Later years must never influence a replay.
         cutoff = date(int(period.label), 12, 20)
         with _verified_records(vault, state, today=cutoff) as rows:
-            return rewind_stories.select(period, rows, today=cutoff, limit=limit, language=language, player=player)
+            with _projection(state, language) as mapping:
+                selected = mapping.project(rows, mapping.default)
+                result = rewind_stories.select(period, selected, today=cutoff, limit=limit,
+                                               language=language, player=player)
+                if player:
+                    mapping.decorate_player(result)
+                return result
 
     if edition["status"] == "opened":
         return select()
@@ -362,6 +410,8 @@ def _parse(argv):
     stats.add_argument("--depth", type=int, choices=range(1, hc.CATEGORY_LEVELS + 1),
                        default=hc.CATEGORY_LEVELS, help="Group paths by their first N levels.")
     stats.add_argument("--limit", type=int, help="Show only the top N topics by active days.")
+    stats.add_argument("--view", choices=("topic", "project", "group"),
+                       help="Show topics, primary projects, or groups. Defaults to groups when configured.")
     stories = sub.add_parser("stories", help="First open December 20–31. Stories cover January 1 through December 20.")
     stories.add_argument("--period", required=True, metavar="YYYY", help="Calendar year.")
     stories.add_argument("--limit", type=int, choices=range(1, 11), default=10,
@@ -404,7 +454,7 @@ def main(argv=None):
             if args.entries:
                 result["entries"] = rows
         elif args.action == "stats":
-            result = statistics(vault, state, args.period, depth=args.depth, limit=args.limit)
+            result = statistics(vault, state, args.period, depth=args.depth, limit=args.limit, view=args.view)
         elif args.action == "stories":
             result = stories(vault, state, args.period, limit=args.limit, language=args.language)
         elif args.action == "status":

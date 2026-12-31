@@ -144,6 +144,9 @@ Category: Methods/Data Analysis/Visualization, Projects/Sample Project/Reporting
 
 - 트레이가 호출하는 `scripts/run_classification_review_dashboard.bat`은 로컬 통계 홈을 엶.
   - 집계 대상은 작업공간별 상태 폴더의 `.runtime/rewind.json`에서 관리함.
+  - 그룹, 대표 분류 경로 배정과 프로젝트 별칭은 `.runtime/rewind-groups.json`에 별도로 저장함.
+    - 그룹 설정은 검증된 집계 대상에만 적용함.
+    - 편집 중 집계 범위나 저장된 그룹이 바뀌면 저장을 중단하고 새로 불러오도록 안내함.
   - [연말 결산](USER_GUIDE.md#연말-결산-개봉과-다시-보기)의 첫 개봉 날짜는 `.runtime/rewind-opened.json`에 저장함.
 - **분류 검토** 탭은 `organizer_metadata.json`에서 `needs_review`로 표시된 항목을 불러옴.
 

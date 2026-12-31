@@ -89,6 +89,41 @@ test("Rewind uses the primary browser language unless the saved edition has a fi
   }
 });
 
+test("private grouped Rewind displays the saved artwork and the leader's representative topic", {
+  skip: !chromium && "Install Playwright to exercise the browser player",
+}, async t => {
+  const browser = await chromium.launch({channel: process.env.REWIND_BROWSER || undefined});
+  t.after(() => browser.close());
+  const page = await browser.newPage({reducedMotion:"reduce"});
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const topics = ["group:ga","group:"];
+  await page.setContent(player({...edition, grouped:true, topic_labels:{
+    "group:ga":{name:"Creative <A>",color:3,shape:6}, "group:":{name:"",color:10,shape:1}},
+    leaders:edition.leaders.map((item,i)=>({...item,topic:topics[i],
+      representative:{topic:"Art/Ink", active_days:1, record_count:4}})),
+    book_pages:{"group:ga":edition.book_pages.Alpha},
+    stories:[{...edition.stories[0],topics}]}));
+  assert.match(await page.locator(".hit .sub").textContent(), /2 groups/);
+  assert.deepEqual(await page.locator(".spine b").allTextContents(), ["Creative <A>","Ungrouped"]);
+  assert.deepEqual(await page.locator("section.race .tile b").allTextContents(), ["Creative <A>","Ungrouped"]);
+  assert.ok(await page.evaluate(() => {
+    const box = document.createElement("div");
+    createProjectMarks().mark(box, {color:3,shape:6});
+    return box.innerHTML === document.querySelector(".spine .stamp").innerHTML;
+  }));
+  await page.click("#launch");
+  await page.click(".hit");
+  await page.click("#next");
+  await page.click(".spine:first-of-type");
+  assert.equal(await page.locator(".endpaper h3").textContent(),"Creative <A>");
+  assert.match(await page.locator(".endpaper p").textContent(), /Art\/Ink · 1 day/);
+  assert.match(await page.locator(".lines").textContent(), /Ink/);
+  assert.doesNotMatch(await page.locator("main").textContent(), /group:/);
+  assert.deepEqual(errors,[]);
+});
+
 test("Rewind waits for the seal, finishes each gesture, and resets on replay", {
   skip: !chromium && "Install Playwright to exercise the browser player",
 }, async t => {

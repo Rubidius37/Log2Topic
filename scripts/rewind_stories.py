@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from itertools import combinations
 
+import rewind_groups
 import rewind_stats
 
 
@@ -35,6 +36,8 @@ def _when(value):
 
 
 def _calendar(stats, daily, by_topic, primary, previous, add):
+    grouped = stats.get("grouped")
+    noun = "그룹" if grouped else "주제"
     first = stats["first_day"]
     opening = min(primary[first], key=lambda t: (t.casefold(), t))
     add("first_page", 100, [opening], dict(day=first, primary_topics=len(primary[first])),
@@ -76,19 +79,21 @@ def _calendar(stats, daily, by_topic, primary, previous, add):
     if count >= 3:
         add("busiest_day", 8 + min(count, 12), sorted(daily[busiest])[:3],
             dict(day=busiest, topic_count=count),
-            f"{_when(busiest)} 하루에만 서로 다른 주제 {count}개가 등장했습니다.",
-            f"Your notes covered {count} different topics on {busiest} alone.")
+            f"{_when(busiest)} 하루에만 서로 다른 {noun} {count}개가 등장했습니다.",
+            f"Your notes covered {count} different {'groups' if grouped else 'topics'} on {busiest} alone.")
 
     if len(by_topic) >= 3 and len(days) >= 2:
         count = len(by_topic)
         roots = len({t.split("/")[0] for t in by_topic})
         add("topic_map", 8 + min(roots + count // 3, 14), [],
             dict(topic_count=count, root_count=roots, shared_days=sum(len(v) > 1 for v in daily.values())),
+            f"올해는 {count}개 그룹에 기록을 남겼습니다." if grouped else
             f"올해 기록은 상위 분류 {roots}개 아래 {count}개 주제에 걸쳐 있습니다.",
+            f"Your notes covered {count} groups." if grouped else
             f"Your notes covered {count} topics across {roots} top-level categories.")
 
 
-def _connections(daily, by_topic, add, player):
+def _connections(daily, by_topic, add, player, grouped):
     # Each year fits in 366 bits. Avoid allocating two sets for every pair.
     bits = {day: 1 << i for i, day in enumerate(daily)}
     recurring = {}
@@ -109,7 +114,7 @@ def _connections(daily, by_topic, add, player):
         (shared, _), a, b = best
         add("companions", 14 + min(shared, 14), [a, b],
             dict(shared_days=shared, active_days=[len(by_topic[a]), len(by_topic[b])]),
-            f"‘{a}’, ‘{b}’. 두 주제가 나란히 등장한 날은 {shared}일입니다.",
+            f"‘{a}’, ‘{b}’. 두 {'그룹이' if grouped else '주제가'} 나란히 등장한 날은 {shared}일입니다.",
             f"“{a}” and “{b}” appeared together on {shared} different days.")
 
     branches = defaultdict(lambda: defaultdict(set))
@@ -201,7 +206,7 @@ def _reversal(stats, add):
         swing, a, b, start, end, before, after = best
         add("reversal", 20 + min(swing, 12), [a, b],
             dict(start=start, end=end, before=before, after=after),
-            f"가장 자주 기록한 주제가 {_when(start)}의 ‘{a}’에서 {_when(end)}의 ‘{b}’로 바뀌었습니다.",
+            f"가장 자주 기록한 {'그룹이' if stats.get('grouped') else '주제가'} {_when(start)}의 ‘{a}’에서 {_when(end)}의 ‘{b}’로 바뀌었습니다.",
             f"“{a}” led by active days in {start}. In {end}, “{b}” took first place.")
 
 
@@ -231,12 +236,15 @@ def _select(candidates, limit):
 def _contents(leaders, rows, daily):
     """Dated entries and same-day context from permitted metadata only."""
     books = {item["topic"]: Counter() for item in leaders}
+    details = defaultdict(Counter)
     seen = set()
     for row in rows:
         if row["source_id"] not in seen:
             seen.add(row["source_id"])
             for topic in books.keys() & set(row["topics"]):
                 books[topic][row["date"]] += 1
+                if "detail" in row:
+                    details[topic, row["date"]][row["detail"]] += 1
     result = {}
     for topic, counts in books.items():
         pages = []
@@ -245,6 +253,9 @@ def _contents(leaders, rows, daily):
             # Never expose an unrelated branch as if it were a child topic.
             related = sorted((t for t in others if t.split("/")[0] == topic.split("/")[0]),
                              key=lambda t: (t.casefold(), t))
+            subtopics = details.get((topic, day))
+            if subtopics:
+                related = sorted(subtopics, key=lambda t: (-subtopics[t], t.casefold(), t))
             pages.append(dict(start=day, records=count, alongside=related[:2]))
         result[topic] = pages
     return result
@@ -275,6 +286,9 @@ def select(period, rows, *, today, limit=10, language="ko", player=False):
                   active_days=stats["active_days"], topic_count=stats["topic_count"], stories=[])
     if not current:
         return result
+    grouped = "group_id" in current[0]
+    if grouped:
+        result["grouped"] = stats["grouped"] = True
 
     # Reuse the distinct dates and the exact ranking used by the dashboard.
     result["calendar_days"] = sorted(daily)
@@ -282,6 +296,7 @@ def select(period, rows, *, today, limit=10, language="ko", player=False):
         {key: item[key] for key in ("topic", "active_days", "record_count")}
         for item in stats["topics"][:4]
     ]
+    rewind_groups.highlights(result["leaders"], current)
     if player:
         result["book_pages"] = _contents(result["leaders"], current, daily)
 
@@ -294,12 +309,14 @@ def select(period, rows, *, today, limit=10, language="ko", player=False):
 
     def add(kind, score, topics, evidence, ko, en):
         title = _TITLES[kind][language == "en"]
+        if grouped:
+            title = title.replace("주제", "그룹").replace("지식 지도", "그룹 지도").replace("topic", "group")
         story = dict(kind=kind, title=title, text=en if language == "en" else ko,
                      topics=topics, evidence=evidence)
         candidates[kind] = score, story
 
     _calendar(stats, daily, by_topic, primary, previous, add)
-    _connections(daily, by_topic, add, player)
+    _connections(daily, by_topic, add, player, grouped)
     _changes(stats, by_topic, add)
     _reversal(stats, add)
     result["stories"] = _select(candidates, limit)

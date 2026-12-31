@@ -113,6 +113,7 @@ async function startRewind() {
     el("clearTopic").hidden = !selected;
     el("clearTopic").textContent = selected ? selected.topic + "  ×" : "";
     el("clearTopic").title = t("allTopics");
+    grouping.selection(selected);
     const graph = node("div", "plot");
     const step = scale <= 4 ? 1 : Math.ceil(scale / 4);
     const top = step * Math.min(4, scale);
@@ -176,12 +177,13 @@ async function startRewind() {
       const b = node("button", "topic-row");
       b.type = "button";
       b.setAttribute("aria-pressed", selected === item);
-      const parts = item.topic.split("/");
+      const parts = board.parts(item);
       const path = node("span", "topic-path");
       const name = node("strong", null, parts.pop());
-      board.decorate(name, item.topic);
+      board.decorate(name, item);
       path.append(name);
       if (parts.length) path.append(node("small", null, parts.join(" / ")));
+      board.representative(path, item);
       const track = node("span", "track");
       const fill = node("span");
       fill.style.width = 100 * item.active_days / data.active_days + "%";
@@ -200,9 +202,11 @@ async function startRewind() {
     });
     el("moreTopics").hidden = data.topics.length <= 6;
     el("moreTopics").textContent = expanded ? t("less") : t("more", {n: num(data.topic_count)});
+    grouping.labels(data.topic_count, true);
   }
 
-  const board = createTopicBoard({el, node, unit, ko, onSelect(item) {
+  const grouping = createGrouping({$:el, node, ko, unit, post, reload: () => load()});
+  const board = createTopicBoard({el, node, unit, ko, grouping, onSelect(item) {
     selected = selected === item ? null : item;
     renderChart();
     board.highlight(selected);
@@ -239,10 +243,11 @@ async function startRewind() {
     if (today) controls();
     message.textContent = t("loadingStats");
     message.hidden = false;
-    ["metrics", "trend", "ranking", "welcome", "edition"].forEach(id => el(id).hidden = true);
+    ["metrics", "trend", "ranking", "welcome", "edition", "group-bar"].forEach(id => el(id).hidden = true);
     try {
       const params = new URLSearchParams({depth: el("depth").value});
       if (period) params.set("period", period);
+      grouping.query(params);
       const result = await fetchJson("/api/rewind/stats?" + params);
       if (ticket !== serial) return;
       today = result.today;
@@ -258,6 +263,7 @@ async function startRewind() {
         el("welcome").hidden = false;
         return;
       }
+      grouping.sync(result.grouping);
       el("metrics").hidden = false;
       el("totalRecords").textContent = num(data.record_count);
       el("totalDays").textContent = num(data.active_days);
@@ -276,7 +282,7 @@ async function startRewind() {
       if (ticket !== serial) return;
       message.textContent = t("failed") + " ";
       const retry = node("button", "text-button", t("retry"));
-      retry.onclick = () => load();
+      retry.onclick = grouping.reset;
       message.append(retry);
       message.hidden = false;
     }
@@ -337,7 +343,7 @@ async function startRewind() {
       const include = boxes.filter(b => b.checked && !b.disabled).map(b => b.value);
       await post("scope", {previous, include});
       el("scopeDialog").close();
-      await load();
+      await grouping.reset();
     } catch {
       el("scopeError").textContent = t("scopeFailed");
     } finally {

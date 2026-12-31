@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import rewind
+import rewind_groups
 import rewind_export
 from rewind_stats import Period
 from atomic_io import atomic_write_json, atomic_write_text as _atomic_write_text, filesystem_path
@@ -881,9 +882,9 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def read_json_payload(self):
+    def read_json_payload(self, max_bytes=MAX_REQUEST_BYTES):
         length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0 or length > MAX_REQUEST_BYTES:
+        if length <= 0 or length > max_bytes:
             raise ReviewError("요청 크기가 올바르지 않습니다.", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         if "application/json" not in self.headers.get("Content-Type", ""):
             raise ReviewError("JSON 요청만 허용됩니다.", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
@@ -949,10 +950,18 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                     return rewind.dashboard_scope(vault, state)
                 if write and params.keys() == {"include", "previous"}:
                     return rewind.save_dashboard_scope(vault, state, params["include"], params["previous"])
-            if path == "/api/rewind/stats" and not write and params.keys() <= {"period", "depth"}:
+            if path == "/api/rewind/groups":
+                if write:
+                    return rewind.save_dashboard_groups(vault, state, params, today=today)
+                if not params:
+                    return rewind.dashboard_groups(vault, state, today=today)
+            if (path == "/api/rewind/stats" and not write
+                    and params.keys() <= {"period", "depth", "view", "group", "project"}):
                 period = Period.parse(params.get("period", today.isoformat()[:7]))
                 depth = int(params.get("depth", "5"))
-                return rewind.dashboard_stats(vault, state, period, today=today, depth=depth)
+                return rewind.dashboard_stats(vault, state, period, today=today, depth=depth,
+                                              view=params.get("view"), group=params.get("group"),
+                                              project=params.get("project"), language=self.ui_language())
             if (path in {"/api/rewind/open", "/api/rewind/play", "/api/rewind/export"} and write
                     and "year" in params and params.keys() <= {"year", "language", "auto_language"}):
                 period = Period.parse(params["year"])
@@ -972,6 +981,9 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                     raise rewind.ScopeError("No stories available.")
                 return dict(result, theme=rewind_export.theme(result), language=language, auto_language=auto)
             raise ValueError
+        except rewind_groups.Conflict:
+            raise ReviewError("Rewind groups changed. Reload before saving.",
+                              HTTPStatus.CONFLICT, {"code": "group_conflict"}) from None
         except rewind.EditionLocked as exc:
             raise ReviewError(str(exc), HTTPStatus.FORBIDDEN, {"code": "locked"}) from None
         except (rewind.ScopeError, OSError, RuntimeError, ProcessLockUnavailable):
@@ -993,12 +1005,12 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
                 self.send_static(os.path.join(SCRIPT_DIR, "..", "assets", "log2topic.ico"), "image/x-icon")
             elif path in {"/rewind.mp3", "/prism.mp3", "/pulse.mp3"}:
                 self.send_static(path[1:], "audio/mpeg")
-            elif path in {"/dashboard.css", "/rewind.css", "/stories.css", "/letterbox.css"}:
+            elif path in {"/dashboard.css", "/rewind.css", "/stories.css", "/letterbox.css", "/groups.css"}:
                 self.send_static(path[1:], "text/css; charset=utf-8")
             elif path in {"/dashboard.js", "/dashboard-kit.js", "/topic-map.js", "/rewind.js", "/stories.js",
-                          "/review-markdown.js"}:
+                          "/review-markdown.js", "/groups.js"}:
                 self.send_static(path[1:], "text/javascript; charset=utf-8")
-            elif path in {"/api/rewind/stats", "/api/rewind/scope"}:
+            elif path in {"/api/rewind/stats", "/api/rewind/scope", "/api/rewind/groups"}:
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 if any(len(values) != 1 for values in query.values()):
                     raise ReviewError("Invalid Rewind query.")
@@ -1029,12 +1041,13 @@ class ClassificationReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path not in {"/api/classify", "/api/rules/add", "/api/update", "/api/session/open", "/api/session/close",
-                        "/api/rewind/open", "/api/rewind/play", "/api/rewind/export", "/api/rewind/scope"}:
+                        "/api/rewind/open", "/api/rewind/play", "/api/rewind/export", "/api/rewind/scope",
+                        "/api/rewind/groups"}:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
             self.validate_local_request(require_post_origin_or_token=True)
-            payload = self.read_json_payload()
+            payload = self.read_json_payload(1024 * 1024 if path == "/api/rewind/groups" else MAX_REQUEST_BYTES)
             if path.startswith("/api/rewind/"):
                 token = self.headers.get("X-Log2Topic-Token", "")
                 if not token.isascii() or not secrets.compare_digest(token, self.csrf_token()):

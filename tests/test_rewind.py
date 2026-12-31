@@ -260,6 +260,90 @@ class RewindTests(unittest.TestCase):
         self.assertFalse(result["enabled"])
         self.assertEqual(dict(before, include=[]), self.cli("status"))
 
+    def test_group_edits_are_visible_only_in_scope_and_preserve_hidden_preferences(self):
+        self.journal()
+        self.journal("2024-05-01.md", "Beta")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        clock = date(2024, 12, 31)
+
+        def get():
+            data = rewind.dashboard_groups(self.vault, self.state, today=clock)
+            data.pop("rows")
+            return data
+
+        def save(data):
+            rewind.save_dashboard_groups(self.vault, self.state, data, today=clock)
+
+        draft = dict(get(), groups=[dict(id="g1", name="Studio", color=2, shape=3)],
+                     rules=[dict(path=["Projects", "Beta"], group="g1")],
+                     aliases=[dict(path=["Projects", "Beta"], name="Project B")])
+        save(draft)
+        before = get()
+        self.cli("exclude", "--topic", "Projects/Beta")
+        self.assertNotIn("Beta", json.dumps(get()))
+        self.assertNotIn("Project B", json.dumps(get()))
+        with self.assertRaises(rewind.rewind_groups.Conflict):
+            save(before)
+        for change in [dict(rules=draft["rules"]), dict(aliases=draft["aliases"]),
+                       dict(groups=[dict(draft["groups"][0], shape=True)]),
+                       dict(groups=[dict(draft["groups"][0], name="Ungrouped")]),
+                       dict(groups=draft["groups"] + [dict(draft["groups"][0], name="Else")]),
+                       dict(rules=[dict(path=["Projects", "Alpha"], group="gnone")])]:
+            with self.assertRaises(ValueError):
+                save(dict(get(), **change))
+        save(get())
+        self.cli("remove", "--topic", "Projects/Beta")
+        self.assertEqual(get()["aliases"], draft["aliases"])
+        self.assertEqual(get()["rules"], draft["rules"])
+        self.policy.with_name("rewind-groups.json").write_text("{}", encoding="utf-8")
+        self.cli("stats", "--period", "2024", code=1)
+        with self.assertRaises(rewind.ScopeError):
+            get()
+
+    def test_grouped_selection_replay_cutoff_aliases_and_secondary_matches(self):
+        self.journal("2024-02-12.md", body="An automatic-tag here.")
+        self.journal("2024-03-12.md")
+        self.journal("2024-12-20.md", "Beta")
+        self.journal("2024-12-31.md", "Alpha Beta")
+        self.update()
+        self.cli("include", "--topic", "Projects")
+        policy = self.policy.read_bytes()
+        originals = {p: p.read_bytes() for p in self.daily.glob("*.md")}
+        period = rewind.rewind_stats.Period.parse("2024")
+        day = date(2024, 12, 31)
+
+        def assign(which):
+            draft = rewind.dashboard_groups(self.vault, self.state, today=day)
+            draft.pop("rows")
+            draft.update(groups=[dict(id="g1", name="Studio", shape=1, color=2),
+                                 dict(id="g2", name="Study", shape=2, color=3)],
+                         rules=[dict(path=["Projects", "Alpha"], group="g1"),
+                                dict(path=["Projects", "Beta"], group=which)],
+                         aliases=[dict(path=["Projects", "Alpha"], name="Launch"),
+                                  dict(path=["Projects", "Alpha Beta"], name="Late")])
+            rewind.save_dashboard_groups(self.vault, self.state, draft, today=day)
+
+        assign("g1")
+        grouped = self.cli("stats", "--period", "2024")
+        self.assertEqual([t["record_count"] for t in grouped["topics"]], [3, 1])
+        top = grouped["topics"][0]
+        self.assertEqual(top["representative"], dict(topic="Launch", active_days=2, record_count=2))
+        raw = self.cli("stats", "--period", "2024", "--view", "topic")
+        self.assertEqual(sum(t["record_count"] for t in raw["topics"]), 5)
+        self.assertEqual(sum(t["primary_count"] for t in raw["topics"]), 4)
+        movie = rewind.stories(self.vault, self.state, period, today=day, player=True)
+        self.assertEqual(movie["record_count"], 3)
+        self.assertEqual(movie["leaders"][0]["representative"], top["representative"])
+        self.assertEqual(movie["topic_labels"].keys(), {"group:g1"})
+        self.assertNotRegex(json.dumps(movie), "Study|Late|Alpha|source_id|Daily_Logs")
+        assign("g2")
+        replay = rewind.stories(self.vault, self.state, period, today=date(2025, 3, 1), language="en")
+        self.assertEqual([t["topic"] for t in replay["leaders"]], ["Studio", "Study"])
+        self.assertEqual([t["record_count"] for t in replay["leaders"]], [2, 1])
+        self.assertEqual(self.policy.read_bytes(), policy)
+        self.assertEqual({p: p.read_bytes() for p in self.daily.glob("*.md")}, originals)
+
     def test_private_export_inlines_only_the_selected_theme_and_escapes_topics(self):
         assets = ROOT / "scripts" / "classification_review_ui"
         item = dict(kind="streak", evidence={"days": 14}, topics=["</script><script>alert(7)</script>"])
@@ -315,7 +399,8 @@ class RewindTests(unittest.TestCase):
 
         for route in ("/", "/review"):
             self.assertIn(b'id="statsPage"', request(route))
-        for asset in ("rewind.css", "letterbox.css", "rewind.js", "stories.js", "stories.css", "rewind.mp3", "logo.ico",
+        for asset in ("groups.js", "groups.css", "rewind.css", "letterbox.css", "rewind.js", "stories.js",
+                      "stories.css", "rewind.mp3", "logo.ico",
                       "pulse.mp3", "prism.mp3", "topic-map.js", "dashboard-kit.js", "review-markdown.js", "l2t.svg"):
             self.assertTrue(request("/" + asset))
         scope, stats, opening = ("/api/rewind/" + key for key in ("scope", "stats", "open"))
@@ -373,6 +458,32 @@ class RewindTests(unittest.TestCase):
             self.assertIn("data:audio/mpeg;base64,", page)
             self.assertIn("script-src 'sha256-", page)
             self.assertNotRegex(page, "Sample text|source_id|Daily_Logs|/api/|"+server.csrf_token)
+            groups = "/api/rewind/groups"
+            data = request(groups)
+            self.assertEqual(data.pop("rows"), [{"category": ["Projects", "Alpha"], "count": 1}])
+            data.update(groups=[dict(id="g1", name="Team", color=6, shape=3),
+                                dict(id="g2", name="No records", color=0, shape=0)],
+                        rules=[dict(path=["Projects", "Alpha"], group="g1")],
+                        aliases=[dict(path=["Projects", "Alpha"], name="Launch")])
+            request(groups, data, 403, token=False)
+            self.assertTrue(request(groups, data)["saved"])
+            self.assertEqual(request(groups, data, 409)["code"], "group_conflict")
+            grouped = request(stats + "?period=2024")
+            self.assertEqual(grouped["grouping"]["view"], "group")
+            self.assertEqual(grouped["stats"]["topics"][0]["topic"], "Team")
+            self.assertEqual(request(stats + "?period=2024&view=project&group=")["stats"]["record_count"], 0)
+            project = request(stats + "?period=2024&view=project&group=g1")["stats"]["topics"][0]
+            self.assertEqual(project["topic"], "Launch")
+            path = stats + "?period=2024&view=topic&group=g1&project=" + project["project_id"]
+            self.assertEqual(request(path)["stats"]["topics"][0]["topic"], "Projects/Alpha")
+            request(stats + "?view=group&group=g1", status=400)
+            request(stats + "?view=unknown", status=400)
+            movie = request(play, dict(year, language="en")).decode()
+            self.assertEqual(movie, request(export, dict(year, language="en")).decode())
+            self.assertIn('"grouped":true', movie)
+            self.assertIn('"group:g1":{"name":"Team","color":6,"shape":3}', movie)
+            self.assertIn('"topic":"Launch"', movie)
+            self.assertNotRegex(movie, "No records|Sample text|source_id|Daily_Logs|Projects/Alpha|project_id")
             request(opening, {"year": "2023"}, 403)
             self.policy.with_name("rewind-opened.json").write_text("{}", encoding="utf-8")
             request(opening, year, 403)

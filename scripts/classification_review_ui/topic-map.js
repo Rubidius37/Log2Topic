@@ -1,11 +1,21 @@
 /* Topic geometry is shared with Agent2Topic. Only approved aggregates enter this board. */
-function createTopicBoard({el,node,unit,ko,onSelect}) {
+function createTopicBoard({el,node,unit,ko,grouping,onSelect}) {
   const marks = createProjectMarks();
   const map = el("topicMap");
   let mode = "mapView", plots = [], active;
   function clear() { plots=[]; active=null; }
-  function decorate(parent,topic) {
-    const identity = marks.identity(topic);
+  function parts(item) {
+    return item.group_id != null || item.project_id ? [item.topic] : item.topic.split("/");
+  }
+  function representative(parent, item) {
+    const lead = item.representative;
+    if (!lead) return;
+    const detail = node("small","representative",(ko ? "대표 · " : "Highlight · ") + lead.topic);
+    detail.title = detail.textContent + " · " + unit(lead.active_days,"dayUnit") + " · " + unit(lead.record_count,"recordUnit");
+    parent.append(detail);
+  }
+  function decorate(parent,item) {
+    const identity = grouping.decorate(item);
     marks.tone(parent,identity);
     const badge = node("span","topic-badge");
     marks.mark(badge,identity);
@@ -37,8 +47,8 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
     const b = g.tile = node("button","topic-tile");
     if (!card) Object.assign(b.style,{left:x+"px",top:y+"px",width:w+"px",height:h+"px"});
     wire(b,g);
-    const name = node("strong","tile-name",g.item.topic.split("/").pop());
-    decorate(b,g.item.topic);
+    const name = node("strong","tile-name",parts(g.item).pop());
+    decorate(b,g.item);
     if (card || (w>=96 && h>=64)) b.append(name);
     if (card || (w>=100 && h>=90)) {
       const amount=node("strong","tile-share",g.share);
@@ -47,8 +57,9 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
     }
     if (card || (w>=176 && h>=158)) {
       b.classList.add("roomy");
-      const path = g.item.topic.split("/").slice(0,-1).join(" / ");
+      const path = parts(g.item).slice(0,-1).join(" / ");
       if (path) b.append(node("small","tile-parent",path));
+      representative(b,g.item);
       const spark = node("span","tile-spark");
       const series = Object.values(g.item[el("area").value === "primary_count" ? "primary_counts" : "active_day_counts"]);
       const high = Math.max(1,...series);
@@ -75,6 +86,7 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
       const overflows = () => b.scrollHeight > b.clientHeight + 1 || b.scrollWidth > b.clientWidth + 1;
       // Keep the topic readable before falling back to just the icon on tiny tiles.
       if (overflows()) b.querySelector(".tile-spark")?.remove();
+      if (overflows()) b.querySelector(".representative")?.remove();
       if (overflows()) b.querySelector(".tile-share")?.remove();
       if (overflows()) {
         b.classList.add("tiny");
@@ -101,6 +113,7 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
     el("mapRows").replaceChildren();
     map.replaceChildren();
     if(list) return false;
+    grouping.labels(data.topic_count,false,days);
     active=selected;
     el("topicBoard").classList.toggle("cards",cards);
     const sorted = [...data.topics].sort((a,b)=>b[metric]-a[metric]);
@@ -108,11 +121,14 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
       const count=item[metric], share=(100*count/total).toFixed(1)+"%";
       const quantity=unit(count,days?"dayUnit":"recordUnit");
       const row=node("button","topic-index");
-      const label=item.topic+" · "+quantity+" · "+share;
+      const label=item.topic+" · "+quantity+" · "+share+(item.representative ? " · "+item.representative.topic : "");
       const g={item,count,share,quantity,row,label};
-      decorate(row,item.topic);
+      decorate(row,item);
       row.prepend(node("small",null,String(i+1).padStart(2,"0")));
-      row.append(node("span","topic-index-name",item.topic.split("/").pop()),node("b",null,share));
+      const name = node("span","topic-index-label");
+      name.append(node("span","topic-index-name",parts(item).pop()));
+      representative(name,item);
+      row.append(name,node("b",null,share));
       wire(row,g);
       el("mapRows").append(row);
       return g;
@@ -120,5 +136,5 @@ function createTopicBoard({el,node,unit,ko,onSelect}) {
     draw();
     return true;
   }
-  return {render, clear, highlight, decorate, view:id=>{mode=id;}};
+  return {render, clear, highlight, decorate, parts, representative, view:id=>{mode=id;}};
 }
